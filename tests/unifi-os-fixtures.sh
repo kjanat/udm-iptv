@@ -53,8 +53,14 @@ grep -Fqx 'Type=notify' "${work}/units/udm-iptv-test-lock.service"
 grep -Fqx 'Before=udm-iptv-restore.service' "${work}/units/udm-iptv-test-lock.service"
 test -L "${work}/units/udm-iptv-test.target.requires/udm-iptv-test-dhcp.service"
 test -L "${work}/units/udm-iptv-test.target.requires/udm-iptv-test-lock.service"
-systemd-analyze --user verify "${work}/units/udm-iptv-test-dhcp.service" "${work}/units/udm-iptv-test-lock.service"
-echo 'Fixture units validate, with lock readiness ordered before restore'
+grep -Fqx "ExecStartPre=/bin/sh ${repo}/docker/unifi-os/fixtures.sh recovery-sandbox" \
+	"${work}/units/udm-iptv-restore.service.d/security-check.conf"
+if command -v systemd-analyze >/dev/null 2>&1; then
+	systemd-analyze --user verify "${work}/units/udm-iptv-test-dhcp.service" "${work}/units/udm-iptv-test-lock.service"
+	echo 'Fixture units validate, with lock readiness ordered before restore'
+else
+	echo 'SKIP: fixture unit validation (systemd-analyze unavailable)'
+fi
 
 # Optional native-systemd check. Redirect only the test lock path; retain the
 # real notification and sleep implementation. This never opens dpkg's lock.
@@ -81,7 +87,8 @@ docker() {
 report_error() { echo "$*" >&2; }
 export -f docker report_error
 status=0
-output=$(from_name=test-container bash -eu "${work}/capture.sh" 2>&1) || status=$?
+printf 'trusted fixture package\n' >"${work}/package.deb"
+output=$(from_name=test-container old_deb="${work}/package.deb" bash -eu "${work}/capture.sh" 2>&1) || status=$?
 [[ ${status} == 42 ]]
 grep -Fq 'installer diagnostic retained' <<<"${output}"
 grep -Fq 'initial installation failed in test-container (exit 42)' <<<"${output}"
@@ -101,11 +108,13 @@ gh() {
 }
 curl() {
 	printf '%s\n' "$*" >"${work}/download"
+	printf 'release fixture\n' >"${v5_deb}"
 }
 export GITHUB_REPOSITORY=example/iptv
 v5_deb="${work}/v5.deb"
 lookup_status=0
-release_data='[{"draft":false,"prerelease":false,"assets":[]},{"draft":true,"prerelease":true,"assets":[]},{"draft":false,"prerelease":true,"assets":[{"name":"checksums.txt","browser_download_url":"https://example.invalid/checksums"},{"name":"v5.deb","browser_download_url":"https://example.invalid/v5.deb"}]}]'
+release_sha=$(printf 'release fixture\n' | sha256sum | cut -d ' ' -f 1)
+release_data='[{"draft":false,"prerelease":false,"assets":[]},{"draft":true,"prerelease":true,"assets":[]},{"draft":false,"prerelease":true,"assets":[{"name":"checksums.txt","browser_download_url":"https://example.invalid/checksums"},{"name":"v5.deb","browser_download_url":"https://example.invalid/v5.deb","digest":"sha256:'"${release_sha}"'"}]}]'
 fetch_v5_package
 grep -Fq -- "-o ${v5_deb}" "${work}/download"
 grep -Fq -- '--retry 3 --connect-timeout 30 --max-time 300' "${work}/download"

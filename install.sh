@@ -19,6 +19,7 @@ UDM_IPTV_TOKEN="${UDM_IPTV_TOKEN:-${GITHUB_TOKEN:-}}"
 UDM_IPTV_TIMEOUT_SECONDS="${UDM_IPTV_TIMEOUT_SECONDS:-900}"
 UDM_IPTV_FORCE="${UDM_IPTV_FORCE:-false}"
 UDM_IPTV_PRERELEASE="${UDM_IPTV_PRERELEASE:-false}"
+UDM_IPTV_SHA256="${UDM_IPTV_SHA256:-}"
 
 case "${UDM_IPTV_PR}" in
 	*/*\#*)
@@ -36,9 +37,9 @@ api="https://api.github.com/repos/${UDM_IPTV_REPOSITORY}"
 api_fetch() {
 	api_status=0
 	if [ -n "${UDM_IPTV_TOKEN}" ]; then
-		api_body=$(curl -fsSL -H "Authorization: Bearer ${UDM_IPTV_TOKEN}" "$@") || api_status=$?
+		api_body=$(curl -fsSL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer ${UDM_IPTV_TOKEN}" "$@") || api_status=$?
 	else
-		api_body=$(curl -fsSL "$@") || api_status=$?
+		api_body=$(curl -fsSL --proto '=https' --proto-redir '=https' "$@") || api_status=$?
 	fi
 }
 
@@ -51,10 +52,6 @@ api_get() {
 
 json_field() {
 	sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" | head -n 1
-}
-
-json_field_all() {
-	sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p"
 }
 
 pick_latest_tag() {
@@ -73,7 +70,7 @@ pick_latest_tag() {
 }
 
 plausible_debs() {
-	json_field_all name | while IFS= read -r name; do
+	jq -r '.assets[].name' | while IFS= read -r name; do
 		case "${name}" in
 			udm-iptv*.deb) ;;
 			*) continue ;;
@@ -93,6 +90,10 @@ count_lines() {
 release_deb_package() {
 	tag=$1
 	body=$2
+	if ! command -v jq >/dev/null 2>&1; then
+		echo "error: jq is required to select a release asset; install jq or use an explicit package and checksum." >&2
+		return 1
+	fi
 	debs=$(printf '%s\n' "${body}" | plausible_debs)
 	n=$(printf '%s\n' "${debs}" | count_lines)
 	n=$(printf '%s' "${n}" | tr -d ' ')
@@ -102,6 +103,98 @@ release_deb_package() {
 		return 1
 	fi
 	printf '%s\n' "${debs}"
+}
+
+release_asset_digest() {
+	jq -er --arg name "$1" '
+		[.assets[] | select(.name == $name) | .digest]
+		| if length == 1 then .[0] else error("ambiguous release asset") end
+	'
+}
+
+verify_sha256() {
+	file=$1
+	expected=$2
+	case "${expected}" in
+		"" | *[!0-9a-fA-F]*)
+			echo "error: A trusted SHA-256 checksum is required for ${file}." >&2
+			return 1
+			;;
+		*) ;;
+	esac
+	if [ "${#expected}" -ne 64 ]; then
+		echo "error: Expected a 64-digit SHA-256 checksum for ${file}." >&2
+		return 1
+	fi
+	actual=$(sha256sum "${file}") || return 1
+	actual=${actual%% *}
+	expected=$(printf '%s' "${expected}" | tr 'A-F' 'a-f')
+	if [ "${actual}" != "${expected}" ]; then
+		echo "error: SHA-256 checksum mismatch for ${file}; refusing installation." >&2
+		return 1
+	fi
+}
+
+verify_release_attestation() {
+	attested_package=$1
+	attested_ref=$2
+	if ! command -v gh >/dev/null 2>&1; then
+		echo "error: Release verification requires GitHub CLI >= 2.102.0 from a trusted installation." >&2
+		return 1
+	fi
+	gh_version=$(gh --version | sed -n '1s/^gh version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) .*/\1/p')
+	if [ -z "${gh_version}" ]; then
+		echo "error: Cannot determine a stable GitHub CLI version; require >= 2.102.0." >&2
+		return 1
+	fi
+	gh_major=${gh_version%%.*}
+	gh_minor=${gh_version#*.}
+	gh_minor=${gh_minor%%.*}
+	if [ "${gh_major}" -lt 2 ] || { [ "${gh_major}" -eq 2 ] && [ "${gh_minor}" -lt 102 ]; }; then
+		echo "error: GitHub CLI ${gh_version} is too old for release verification; require >= 2.102.0." >&2
+		return 1
+	fi
+	if ! GH_HOST=github.com GH_TOKEN="${UDM_IPTV_TOKEN:-${GH_TOKEN:-}}" \
+		gh attestation verify "${attested_package}" \
+		--hostname github.com \
+		--repo "${UDM_IPTV_REPOSITORY}" \
+		--cert-identity "https://github.com/${UDM_IPTV_REPOSITORY}/.github/workflows/release.yml@${attested_ref}" \
+		--source-ref "${attested_ref}" \
+		--cert-oidc-issuer https://token.actions.githubusercontent.com \
+		--predicate-type https://slsa.dev/provenance/v1 \
+		--deny-self-hosted-runners; then
+		echo "error: Release attestation verification failed; refusing installation." >&2
+		return 1
+	fi
+}
+
+prepare_recovery_state() {
+	if [ -L "${UDM_IPTV_STATE_DIR}" ]; then
+		echo "error: Refusing a symlink as the recovery state directory." >&2
+		return 1
+	fi
+	if [ -e "${UDM_IPTV_STATE_DIR}" ]; then
+		owner=$(stat -c '%u' "${UDM_IPTV_STATE_DIR}")
+		mode=$(stat -c '%a' "${UDM_IPTV_STATE_DIR}")
+		if [ "${owner}" != 0 ] || [ "$((0${mode} & 0022))" -ne 0 ]; then
+			echo "error: Recovery state must be root-owned and not group/other writable." >&2
+			return 1
+		fi
+	fi
+	install -d -m 700 -o root -g root "${UDM_IPTV_STATE_DIR}"
+}
+
+save_recovery_package() {
+	saved=$(mktemp -d "${UDM_IPTV_STATE_DIR}/.package.XXXXXX")
+	cp "${dest}/udm-iptv.deb" "${saved}/udm-iptv.deb"
+	verify_sha256 "${saved}/udm-iptv.deb" "${package_checksum}"
+	printf '%s\n' "${package_checksum}" >"${saved}/udm-iptv.deb.sha256"
+	chown root:root "${saved}/udm-iptv.deb" "${saved}/udm-iptv.deb.sha256"
+	chmod 600 "${saved}/udm-iptv.deb" "${saved}/udm-iptv.deb.sha256"
+	mv -f "${saved}/udm-iptv.deb" "${UDM_IPTV_STATE_DIR}/udm-iptv.deb"
+	mv -f "${saved}/udm-iptv.deb.sha256" "${UDM_IPTV_STATE_DIR}/udm-iptv.deb.sha256"
+	rmdir "${saved}"
+	saved=
 }
 
 # The Go package ships this file, and it supervises the proxy from its own
@@ -259,7 +352,11 @@ await_run() {
 }
 
 dest=
+saved=
 cleanup() {
+	if [ -n "${saved}" ]; then
+		rm -rf "${saved}"
+	fi
 	if [ -n "${dest}" ]; then
 		rm -rf "${dest}"
 	fi
@@ -267,6 +364,7 @@ cleanup() {
 trap cleanup EXIT
 
 dest=$(mktemp -d)
+release_ref=
 
 if [ -n "${UDM_IPTV_RUN}" ] || [ -n "${UDM_IPTV_PR}" ]; then
 	if [ -n "${UDM_IPTV_PR}" ]; then
@@ -319,8 +417,17 @@ if [ -n "${UDM_IPTV_RUN}" ] || [ -n "${UDM_IPTV_PR}" ]; then
 		exit 1
 	fi
 
+	artifact_digest=$(printf '%s\n' "${artifacts}" | json_field digest)
+	echo "warning: Workflow artifacts are not release-attested; their code and workflow must be trusted." >&2
 	echo "Downloading artifact of run ${run}..."
-	curl -fsSL -H "Authorization: Bearer ${UDM_IPTV_TOKEN}" -o "${dest}/artifact.zip" "${zip}"
+	curl -fsSL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer ${UDM_IPTV_TOKEN}" -o "${dest}/artifact.zip" "${zip}"
+	case "${artifact_digest}" in
+		sha256:*) verify_sha256 "${dest}/artifact.zip" "${artifact_digest#sha256:}" ;;
+		*)
+			echo "error: Run ${run} has no SHA-256 artifact digest." >&2
+			exit 1
+			;;
+	esac
 	busybox unzip -o -q -d "${dest}" "${dest}/artifact.zip"
 
 	deb=$(find "${dest}" -name '*.deb' | head -n 1)
@@ -329,6 +436,11 @@ if [ -n "${UDM_IPTV_RUN}" ] || [ -n "${UDM_IPTV_PR}" ]; then
 		exit 1
 	}
 	mv "${deb}" "${dest}/udm-iptv.deb"
+	# The archive digest covers the extracted package; an explicit pin is an
+	# additional check, not a way to bypass archive verification.
+	if [ -n "${UDM_IPTV_SHA256}" ]; then
+		verify_sha256 "${dest}/udm-iptv.deb" "${UDM_IPTV_SHA256}"
+	fi
 else
 	if [ -z "${UDM_IPTV_PACKAGE:-}" ] && [ "${UDM_IPTV_VERSION}" = "latest" ]; then
 		if [ "${UDM_IPTV_PRERELEASE}" = true ]; then
@@ -353,6 +465,20 @@ else
 			exit 1
 		}
 		deb_name=$(release_deb_package "v${UDM_IPTV_VERSION}" "${release_json}")
+		release_ref="refs/tags/v${UDM_IPTV_VERSION}"
+		if [ -z "${UDM_IPTV_SHA256}" ]; then
+			if ! release_digest=$(printf '%s\n' "${release_json}" | release_asset_digest "${deb_name}"); then
+				echo "error: Cannot read release asset digest; supply UDM_IPTV_SHA256 from a trusted source." >&2
+				exit 1
+			fi
+			case "${release_digest}" in
+				sha256:*) UDM_IPTV_SHA256=${release_digest#sha256:} ;;
+				*)
+					echo "error: Release asset has no SHA-256 digest; supply UDM_IPTV_SHA256 from a trusted source." >&2
+					exit 1
+					;;
+			esac
+		fi
 		UDM_IPTV_PACKAGE="https://github.com/${UDM_IPTV_REPOSITORY}/releases/download/v${UDM_IPTV_VERSION}/${deb_name}"
 	fi
 
@@ -366,11 +492,23 @@ else
 			cp "${UDM_IPTV_PACKAGE}" "${dest}/udm-iptv.deb"
 			;;
 	esac
+	verify_sha256 "${dest}/udm-iptv.deb" "${UDM_IPTV_SHA256}"
+	if [ -n "${release_ref}" ]; then
+		verify_release_attestation "${dest}/udm-iptv.deb" "${release_ref}"
+	else
+		echo "warning: Explicit packages use the supplied checksum as their trust anchor, not release attestation verification." >&2
+	fi
 fi
 
+package_checksum=$(sha256sum "${dest}/udm-iptv.deb")
+package_checksum=${package_checksum%% *}
 package_version=$(dpkg-deb -f "${dest}/udm-iptv.deb" Version)
 check_installed_version "${package_version}"
 [ "${skip_installed}" != true ] || exit 0
+
+if [ -d "$(dirname "${UDM_IPTV_STATE_DIR}")" ]; then
+	prepare_recovery_state
+fi
 
 # Fix permissions on the packages
 chown _apt:root "${dest}/udm-iptv.deb"
@@ -397,8 +535,7 @@ verify_service
 # Keep the package next to the saved answers so that a firmware update can be
 # recovered from without network access
 if [ -d "$(dirname "${UDM_IPTV_STATE_DIR}")" ]; then
-	mkdir -p "${UDM_IPTV_STATE_DIR}"
-	cp "${dest}/udm-iptv.deb" "${UDM_IPTV_STATE_DIR}/udm-iptv.deb"
+	save_recovery_package
 fi
 
 echo "Installation successful... You can find your configuration at /etc/udm-iptv.conf."

@@ -18,6 +18,7 @@ fi
 from_image=${FROM_IMAGE}
 to_image=${TO_IMAGE}
 deb=$(readlink -f "${deb}")
+deb_sha=$(sha256sum "${deb}" | cut -d ' ' -f 1)
 work=$(mktemp -d)
 old_root="${work}/old"
 old_deb=${OLD_PACKAGE:-"${work}/udm-iptv-old.deb"}
@@ -261,18 +262,30 @@ assert_firmware_overlay_contract() {
 # runner and handed to the console as a file.
 fetch_v5_package() {
 	local repository=${GITHUB_REPOSITORY:-kjanat/udm-iptv}
+	local asset
 	local url
+	local actual_sha
 
 	# gh uses the runner's GH_TOKEN; anonymous requests share an IP rate limit.
-	url=$(gh api "repos/${repository}/releases?per_page=30" \
+	asset=$(gh api "repos/${repository}/releases?per_page=30" \
 		| jq -r 'map(select(.draft | not) | select(.prerelease)) | first
-			| .assets[]? | select(.name | endswith(".deb")) | .browser_download_url') || return
+			| .assets[]? | select(.name | endswith(".deb"))') || return
+	url=$(jq -r '.browser_download_url' <<<"${asset}")
 	if [[ -z ${url} || ${url} == null ]]; then
 		report_error "no prerelease .deb published on ${repository}"
 		return 1
 	fi
+	v5_sha=$(jq -er '.digest | select(startswith("sha256:")) | ltrimstr("sha256:")' <<<"${asset}") || {
+		report_error "prerelease package has no SHA-256 digest"
+		return 1
+	}
 	echo "v5 package ${url}" >&2
 	curl -fsSL --retry 3 --connect-timeout 30 --max-time 300 -o "${v5_deb}" "${url}"
+	actual_sha=$(sha256sum "${v5_deb}") || return
+	if [[ ${actual_sha%% *} != "${v5_sha}" ]]; then
+		report_error "prerelease package checksum mismatch"
+		return 1
+	fi
 }
 
 # The Go package runs a supervisor that owns the proxy, so the unit's main
@@ -286,7 +299,7 @@ assert_v5_upgrade_reports_success() {
 
 	# /tmp is a tmpfs, and docker cp writes under it rather than into it.
 	docker exec -i "${name}" sh -c 'cat >/root/udm-iptv-v5.deb' <"${v5_deb}"
-	output=$(docker exec -e DEBIAN_FRONTEND=noninteractive "${name}" \
+	output=$(docker exec -e DEBIAN_FRONTEND=noninteractive -e UDM_IPTV_SHA256="${v5_sha}" "${name}" \
 		udm-iptv upgrade --package /root/udm-iptv-v5.deb 2>&1) || status=$?
 	echo "${output}"
 	if ((status != 0)) \
@@ -476,6 +489,23 @@ assert_service_runtime_boundary() {
 	return 1
 }
 
+assert_recovery_package_access() {
+	local name=$1
+	docker exec -i "${name}" sh -eu <<'EOF'
+unit=/run/systemd/system/udm-iptv-test-acquire.service
+trap 'rm -f "${unit}"; systemctl reset-failed udm-iptv-test-acquire.service >/dev/null 2>&1 || true; systemctl daemon-reload' EXIT
+sed -n '/^\[Service\]$/,/^\[Install\]$/{ /^\[Install\]$/d; p; }' \
+	/etc/systemd/system/udm-iptv-restore.service \
+	| sed 's@^ExecStart=.*@ExecStart=/usr/bin/apt-get --download-only -o Acquire::AllowUnsizedPackages=1 -q -y install /data/udm-iptv/udm-iptv.deb@' \
+	>"${unit}"
+systemctl daemon-reload
+if ! systemctl start udm-iptv-test-acquire.service; then
+	journalctl -u udm-iptv-test-acquire.service --no-pager
+	exit 1
+fi
+EOF
+}
+
 assert_restored() {
 	local name=$1
 	local lock_seconds=${2:-0}
@@ -528,6 +558,10 @@ assert_restored() {
 	if grep -Fq "warning: no profile at " <<<"${restore_journal}"; then
 		report_error "restore emitted a missing-profile warning in ${name}"
 		dump "${name}"
+		return 1
+	fi
+	if ! grep -Fq "Recovery sandbox verified." <<<"${restore_journal}"; then
+		report_error "restore did not demonstrate its effective capability restrictions in ${name}"
 		return 1
 	fi
 	docker exec "${name}" test -e /etc/systemd/system/udm-iptv-restore.service
@@ -619,6 +653,7 @@ install_status=0
 install_output=$(docker exec \
 	-e DEBIAN_FRONTEND=noninteractive \
 	-e UDM_IPTV_PACKAGE=/tmp/udm-iptv-old.deb \
+	-e UDM_IPTV_SHA256="$(sha256sum "${old_deb}" | cut -d ' ' -f 1)" \
 	"${from_name}" \
 	sh /tmp/install.sh 2>&1) || install_status=$?
 echo "${install_output}"
@@ -633,9 +668,13 @@ fi
 assert_version "${from_name}" "${old_version}"
 assert_bash_completion "${from_name}"
 docker exec "${from_name}" test -e /data/udm-iptv/udm-iptv.deb
+docker exec "${from_name}" test -e /data/udm-iptv/udm-iptv.deb.sha256
 docker exec "${from_name}" test -e /data/udm-iptv/debconf.preseed
 docker exec "${from_name}" test -e /data/udm-iptv/udm-iptv.conf
 docker exec "${from_name}" test -e /data/udm-iptv/udm-iptv-restore
+docker exec "${from_name}" systemd-analyze verify /etc/systemd/system/udm-iptv-restore.service
+docker exec "${from_name}" udm-iptv restore --check
+assert_recovery_package_access "${from_name}"
 docker exec "${from_name}" test ! -e /data/udm-iptv/udm-iptv-restore.service
 log_config "${from_name}" "after initial installation"
 docker exec "${from_name}" grep -Fqx \
@@ -647,7 +686,7 @@ log_config "${from_name}" "after repeated persistence"
 docker exec "${from_name}" cmp /data/udm-iptv/debconf.preseed /data/udm-iptv/debconf.preseed.installed
 assert_service_runtime_boundary "${from_name}"
 log_config "${from_name}" "before package upgrade"
-docker exec "${from_name}" udm-iptv upgrade --package /tmp/udm-iptv.deb
+docker exec -e UDM_IPTV_SHA256="${deb_sha}" "${from_name}" udm-iptv upgrade --package /tmp/udm-iptv.deb
 log_config "${from_name}" "after package upgrade"
 assert_version "${from_name}" "${current_version}"
 assert_diagnostics "${from_name}"
@@ -662,6 +701,7 @@ set +e
 failed_install_output=$(docker exec \
 	-e DEBIAN_FRONTEND=noninteractive \
 	-e UDM_IPTV_SERVICE_START_TIMEOUT_SECONDS=2 \
+	-e UDM_IPTV_SHA256="${deb_sha}" \
 	"${from_name}" udm-iptv upgrade --force --package /tmp/udm-iptv.deb 2>&1)
 failed_install_status=$?
 set -e
@@ -700,7 +740,7 @@ docker exec "${from_name}" sh -c \
 	'busybox httpd -f -p 127.0.0.1:18081 -h /tmp >/tmp/udm-iptv-httpd.log 2>&1 & echo $! >/tmp/udm-iptv-httpd.pid'
 docker exec "${from_name}" sh -c \
 	'for attempt in 1 2 3 4 5; do busybox wget -q -O /dev/null http://127.0.0.1:18081/udm-iptv.deb && exit 0; sleep 1; done; exit 1'
-force_output=$(docker exec -e DEBIAN_FRONTEND=noninteractive "${from_name}" \
+force_output=$(docker exec -e DEBIAN_FRONTEND=noninteractive -e UDM_IPTV_SHA256="${deb_sha}" "${from_name}" \
 	udm-iptv upgrade --force --package "${package_url}")
 docker exec "${from_name}" sh -c 'kill "$(cat /tmp/udm-iptv-httpd.pid)"'
 echo "${force_output}"
@@ -725,6 +765,7 @@ docker exec "${from_name}" cmp /tmp/udm-iptv.deb /data/udm-iptv/udm-iptv.deb
 docker exec "${from_name}" cmp /etc/udm-iptv.conf /data/udm-iptv/udm-iptv.conf.installed
 docker exec "${from_name}" cmp /data/udm-iptv/debconf.preseed /data/udm-iptv/debconf.preseed.installed
 docker exec "${from_name}" systemctl is-enabled --quiet udm-iptv-restore.service
+docker exec "${from_name}" udm-iptv restore --check
 assert_service_runtime_boundary "${from_name}"
 docker stop "${from_name}"
 group_end
@@ -798,6 +839,7 @@ wait_systemd "${v5_name}"
 docker exec \
 	-e DEBIAN_FRONTEND=noninteractive \
 	-e UDM_IPTV_PACKAGE=/tmp/udm-iptv.deb \
+	-e UDM_IPTV_SHA256="${deb_sha}" \
 	"${v5_name}" \
 	sh /tmp/install.sh
 assert_version "${v5_name}" "${current_version}"

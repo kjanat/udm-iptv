@@ -32,6 +32,9 @@ jobs:
           - name: Test installer asset selection
             working-directory: *WD
             run: ./tests/install-assets.sh
+          - name: Test verified recovery
+            working-directory: *WD
+            run: sh ./tests/recovery-security.sh
           - name: Test Diagnostics
             working-directory: *WD
             run: ./tests/diagnostics.sh
