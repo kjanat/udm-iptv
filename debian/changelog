@@ -1,3 +1,12 @@
+udm-iptv (4.3.2.rcovery.1) UNRELEASED; urgency=medium
+
+  * Verify cached recovery packages and restrict recovery service privileges
+  * Require release attestations for ordinary release installations
+  * Share installer readiness and stability checks with firmware recovery
+  * Start the restored service without an unnecessary second startup
+
+ -- Local recovery build <noreply@localhost>  Mon, 30 Nov 2026 14:00:00 +0100
+
 udm-iptv (4.3.2) stable; urgency=medium
 
   * Accept the v5 supervisor as the service process when verifying health

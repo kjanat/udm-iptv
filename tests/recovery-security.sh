@@ -4,7 +4,7 @@ set -eu
 root=$(pwd)
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
-mkdir -p "${work}/bin" "${work}/state"
+mkdir -p "${work}/bin" "${work}/state" "${work}/lib" "${work}/proc/123" "${work}/proc/124"
 export TEST_WORK="${work}"
 export UDM_IPTV_STATE_DIR="${work}/state"
 export PATH="${work}/bin:${PATH}"
@@ -17,15 +17,74 @@ printf 'test archive\n' >"${work}/artifact.zip"
 package_sha=$(sha256sum "${work}/package.deb" | cut -d ' ' -f 1)
 archive_sha=$(sha256sum "${work}/artifact.zip" | cut -d ' ' -f 1)
 export TEST_PACKAGE_SHA="${package_sha}" TEST_ARCHIVE_SHA="${archive_sha}"
+export UDM_IPTV_SERVICE_START_TIMEOUT_SECONDS=3 UDM_IPTV_SERVICE_STABILITY_SECONDS=6
 printf 'saved answers\n' >"${work}/state/debconf.preseed"
+
+# Redirect installed files and process records without changing the verifier.
+sed "s|/usr/lib/udm-iptv/|${work}/lib/|g" \
+	"${root}/udm-iptv-restore" >"${work}/udm-iptv-restore"
+sed "s|/proc/|${work}/proc/|g" "${root}/install.sh" >"${work}/lib/install.sh"
 
 cat >"${work}/bin/systemctl" <<'EOF'
 #!/bin/sh
 case "$1" in
-	is-active) [ -e "${TEST_WORK}/installed" ] && echo active ;;
-	enable | restart) echo "$*" >>"${TEST_WORK}/activation" ;;
+	is-active)
+		[ -e "${TEST_WORK}/installed" ] || exit 3
+		if [ -e "${TEST_WORK}/observed" ] && [ "${TEST_HEALTH_FAILURE:-}" = inactive ]; then
+			echo inactive
+			exit 3
+		fi
+		echo active
+		;;
+	is-enabled) echo "${TEST_UNIT_ENABLED:-enabled}" ;;
+	show)
+		case "$4" in
+			MainPID)
+				if [ -e "${TEST_WORK}/observed" ] && [ "${TEST_HEALTH_FAILURE:-}" = pid ]; then
+					echo 124
+				else
+					echo 123
+				fi
+				;;
+			NRestarts)
+				if [ -e "${TEST_WORK}/observed" ] && [ "${TEST_HEALTH_FAILURE:-}" = restart ]; then
+					echo 1
+				else
+					echo 0
+				fi
+				;;
+			*) exit 1 ;;
+		esac
+		;;
+	enable | start | restart) echo "$*" >>"${TEST_WORK}/activation" ;;
+	status) echo diagnostics >"${TEST_WORK}/diagnostics" ;;
 	*) exit 1 ;;
 esac
+EOF
+cat >"${work}/bin/sleep" <<'EOF'
+#!/bin/sh
+echo "$1" >>"${TEST_WORK}/sleeps"
+case "$1" in
+	1)
+		waited=$(cat "${TEST_WORK}/waited" 2>/dev/null || echo 0)
+		waited=$((waited + 1))
+		echo "${waited}" >"${TEST_WORK}/waited"
+		if [ "${TEST_PROXY_DELAY:-0}" -gt 0 ] && [ "${waited}" -ge "${TEST_PROXY_DELAY}" ]; then
+			printf '%s\000' /usr/bin/improxy >"${TEST_WORK}/proc/123/cmdline"
+		fi
+		;;
+	6)
+		touch "${TEST_WORK}/observed"
+		if [ "${TEST_HEALTH_FAILURE:-}" = process ]; then
+			printf '%s\000' /usr/bin/igmpproxy >"${TEST_WORK}/proc/123/cmdline"
+		fi
+		;;
+esac
+EOF
+cat >"${work}/bin/udm-iptv" <<'EOF'
+#!/bin/sh
+[ "$1" = diagnose ] || exit 1
+echo diagnostics >"${TEST_WORK}/diagnostics"
 EOF
 cat >"${work}/bin/stat" <<'EOF'
 #!/bin/sh
@@ -132,7 +191,13 @@ chmod +x "${work}"/bin/*
 
 reset_calls() {
 	rm -f "${work}/apt" "${work}/installed" "${work}/activation" \
-		"${work}/network" "${work}/inspected" "${work}/extracted" "${work}/attestation"
+		"${work}/network" "${work}/inspected" "${work}/extracted" "${work}/attestation" \
+		"${work}/observed" "${work}/waited" "${work}/sleeps" "${work}/diagnostics"
+	printf '%s\000' /usr/bin/improxy >"${work}/proc/123/cmdline"
+	printf '%s\000' /usr/bin/improxy >"${work}/proc/124/cmdline"
+	if [ "${TEST_PROXY_DELAY:-0}" -gt 0 ] || [ "${TEST_HEALTH_FAILURE:-}" = missing ]; then
+		printf '%s\000' /bin/sh /usr/lib/udm-iptv/udm-iptvd start >"${work}/proc/123/cmdline"
+	fi
 }
 
 check_readiness() {
@@ -140,7 +205,7 @@ check_readiness() {
 	reset_calls
 	touch "${work}/installed"
 	status=0
-	sh "${root}/udm-iptv-restore" --check >"${work}/output" 2>&1 || status=$?
+	sh "${work}/udm-iptv-restore" --check >"${work}/output" 2>&1 || status=$?
 	test "${status}" = "${want}"
 	test ! -e "${work}/apt"
 	test ! -e "${work}/network"
@@ -149,7 +214,7 @@ check_readiness() {
 
 reject_restore() {
 	reset_calls
-	if sh "${root}/udm-iptv-restore" >"${work}/output" 2>&1; then
+	if sh "${work}/udm-iptv-restore" >"${work}/output" 2>&1; then
 		echo "FAIL recovery unexpectedly succeeded: $1" >&2
 		exit 1
 	fi
@@ -186,14 +251,46 @@ rm "${work}/state/udm-iptv.deb"
 cp "${work}/package.deb" "${work}/state/udm-iptv.deb"
 
 reset_calls
-sh "${root}/udm-iptv-restore" >"${work}/output" 2>&1
+sh "${work}/udm-iptv-restore" >"${work}/output" 2>&1
 grep -Fq 'Installing the verified package' "${work}/output"
 test -e "${work}/apt"
-grep -Fqx 'restart udm-iptv' "${work}/activation"
+grep -Fqx 'start udm-iptv' "${work}/activation"
+test "$(wc -l <"${work}/activation" | tr -d ' ')" = 2
+grep -Fqx '6' "${work}/sleeps"
+grep -Fq 'Restored udm-iptv, the service is active.' "${work}/output"
 test ! -e "${work}/network"
 
+TEST_PROXY_DELAY=2
+export TEST_PROXY_DELAY
+reset_calls
+sh "${work}/udm-iptv-restore" >"${work}/output" 2>&1
+test "$(cat "${work}/waited")" = 2
+grep -Fq 'Restored udm-iptv, the service is active.' "${work}/output"
+unset TEST_PROXY_DELAY
+
+for failure in missing pid process restart inactive disabled; do
+	TEST_HEALTH_FAILURE="${failure}"
+	TEST_UNIT_ENABLED=enabled
+	[ "${failure}" != disabled ] || TEST_UNIT_ENABLED=disabled
+	export TEST_HEALTH_FAILURE TEST_UNIT_ENABLED
+	reset_calls
+	if sh "${work}/udm-iptv-restore" >"${work}/output" 2>&1; then
+		echo "FAIL recovery accepted unhealthy service: ${failure}" >&2
+		exit 1
+	fi
+	grep -Fq 'service is not healthy' "${work}/output"
+	! grep -Fq 'Restored udm-iptv' "${work}/output"
+	test -e "${work}/diagnostics"
+	test ! -e "${work}/network"
+	if [ "${failure}" = missing ]; then
+		test "$(cat "${work}/waited")" = 3
+		grep -Fq 'proxy did not become ready' "${work}/output"
+	fi
+done
+unset TEST_HEALTH_FAILURE TEST_UNIT_ENABLED
+
 sed "s|/var/lib/dpkg/lock|${work}/package-manager.lock|g; s|/proc/locks|${work}/locks|g" \
-	"${root}/udm-iptv-restore" >"${work}/restore-with-lock"
+	"${work}/udm-iptv-restore" >"${work}/restore-with-lock"
 touch "${work}/package-manager.lock"
 printf '1: POSIX ADVISORY WRITE 123 00:401:12345 0 EOF\n' >"${work}/locks"
 reset_calls
@@ -211,7 +308,7 @@ rm "${work}/package-manager.lock"
 
 reset_calls
 touch "${work}/installed"
-sh "${root}/udm-iptv-restore" >"${work}/output" 2>&1
+sh "${work}/udm-iptv-restore" >"${work}/output" 2>&1
 grep -Fq 'already running' "${work}/output"
 test ! -e "${work}/apt"
 
@@ -309,13 +406,12 @@ test ! -e "${work}/extracted"
 	grep -Fqx "${package_sha}" "${work}/state/udm-iptv.deb.sha256"
 )
 reset_calls
-sh "${root}/udm-iptv-restore" >"${work}/output" 2>&1
+sh "${work}/udm-iptv-restore" >"${work}/output" 2>&1
 test -e "${work}/apt"
 test ! -e "${work}/network"
 
 # Redirect only the installed helper paths; never consult host installation
 # files when exercising upgrade failure and restore argument forwarding.
-mkdir "${work}/lib"
 sed "s|/usr/lib/udm-iptv/|${work}/lib/|g" "${root}/udm-iptv" >"${work}/udm-iptv"
 cp "${root}/udm-iptv-restore" "${work}/state/udm-iptv-restore"
 chmod 700 "${work}/state/udm-iptv-restore"
@@ -325,6 +421,7 @@ sh "${work}/udm-iptv" restore --check >"${work}/output" 2>&1
 grep -Fq 'Recovery package integrity check passed' "${work}/output"
 test ! -e "${work}/activation"
 test ! -e "${work}/apt"
+rm "${work}/lib/install.sh"
 if sh "${work}/udm-iptv" upgrade >"${work}/output" 2>&1; then
 	echo "FAIL missing installer must fail closed" >&2
 	exit 1

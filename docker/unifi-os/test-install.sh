@@ -512,6 +512,7 @@ assert_restored() {
 	local deadline=$((180 + lock_seconds))
 	local n=0
 	local restore_journal
+	local runtime_journal
 	local restore_result
 	local restore_state
 	while ((n < deadline)); do
@@ -562,6 +563,17 @@ assert_restored() {
 	fi
 	if ! grep -Fq "Recovery sandbox verified." <<<"${restore_journal}"; then
 		report_error "restore did not demonstrate its effective capability restrictions in ${name}"
+		return 1
+	fi
+	runtime_journal=$(docker exec "${name}" journalctl -b \
+		-u udm-iptv-restore.service -u udm-iptv.service --no-pager --output=cat)
+	if ! awk '
+		/^Starting IGMP Proxy$/ { starts++; ready = NR }
+		/^Restored udm-iptv, the service is active\.$/ { restored = NR }
+		END { exit !(starts == 1 && restored > ready) }
+	' <<<"${runtime_journal}"; then
+		report_error "restore did not wait for a single proxy startup in ${name}"
+		dump "${name}"
 		return 1
 	fi
 	docker exec "${name}" test -e /etc/systemd/system/udm-iptv-restore.service

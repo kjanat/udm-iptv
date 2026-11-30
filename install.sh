@@ -231,30 +231,6 @@ proxy_process() {
 	tr '\000' '\n' <"/proc/${process_pid}/cmdline" | service_process
 }
 
-if [ "${UDM_IPTV_SOURCE_ONLY:-}" = 1 ]; then
-	return 0
-fi
-
-if command -v unifi-os >/dev/null 2>&1; then
-	echo "error: You need to be in UniFi OS to run the installer."
-	echo "Please run the following command to enter UniFi OS:"
-	echo
-	printf "\t unifi-os shell\n"
-	exit 1
-fi
-
-skip_installed=false
-check_installed_version() {
-	version=$1
-	skip_installed=false
-	[ "${UDM_IPTV_FORCE}" != true ] || return 0
-	installed=$(dpkg-query -W -f='${Version}' udm-iptv 2>/dev/null) || installed=
-	if [ "${installed}" = "${version}" ]; then
-		echo "udm-iptv ${version} is already installed. Use --force to reinstall."
-		skip_installed=true
-	fi
-}
-
 service_failure() {
 	echo "error: udm-iptv was installed, but the service is not healthy: $1" >&2
 	if command -v udm-iptv >/dev/null 2>&1; then
@@ -309,6 +285,30 @@ verify_service() {
 		&& [ "${observed_process}" = "${main_process}" ] \
 		&& [ "${observed_restarts}" = "${restarts}" ] \
 		|| service_failure "unit did not remain stable"
+}
+
+if [ "${UDM_IPTV_SOURCE_ONLY:-}" = 1 ]; then
+	return 0
+fi
+
+if command -v unifi-os >/dev/null 2>&1; then
+	echo "error: You need to be in UniFi OS to run the installer."
+	echo "Please run the following command to enter UniFi OS:"
+	echo
+	printf "\t unifi-os shell\n"
+	exit 1
+fi
+
+skip_installed=false
+check_installed_version() {
+	version=$1
+	skip_installed=false
+	[ "${UDM_IPTV_FORCE}" != true ] || return 0
+	installed=$(dpkg-query -W -f='${Version}' udm-iptv 2>/dev/null) || installed=
+	if [ "${installed}" = "${version}" ]; then
+		echo "udm-iptv ${version} is already installed. Use --force to reinstall."
+		skip_installed=true
+	fi
 }
 
 resolve_head() {

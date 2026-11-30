@@ -140,9 +140,9 @@ echo "Installing the verified package saved in ${UDM_IPTV_STATE_DIR}..."
 apt-get install -o Acquire::AllowUnsizedPackages=1 -q -y "${dest}/udm-iptv.deb"
 
 waited=0
-while ! systemctl enable udm-iptv || ! systemctl restart udm-iptv; do
+while ! systemctl enable udm-iptv || ! systemctl start udm-iptv; do
 	if [ "${waited}" -ge "${UDM_IPTV_SYSTEMD_TIMEOUT}" ]; then
-		echo "error: Could not enable and restart udm-iptv after ${waited}s."
+		echo "error: Could not enable and start udm-iptv after ${waited}s."
 		exit 1
 	fi
 
@@ -154,5 +154,8 @@ while ! systemctl enable udm-iptv || ! systemctl restart udm-iptv; do
 	waited=$((waited + 2))
 done
 
-state=$(systemctl is-active udm-iptv || true)
-echo "Restored udm-iptv, the service is ${state}."
+UDM_IPTV_SOURCE_ONLY=1
+# shellcheck source=install.sh
+. /usr/lib/udm-iptv/install.sh
+verify_service
+echo "Restored udm-iptv, the service is active."
