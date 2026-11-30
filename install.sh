@@ -191,8 +191,8 @@ save_recovery_package() {
 	printf '%s\n' "${package_checksum}" >"${saved}/udm-iptv.deb.sha256"
 	chown root:root "${saved}/udm-iptv.deb" "${saved}/udm-iptv.deb.sha256"
 	chmod 600 "${saved}/udm-iptv.deb" "${saved}/udm-iptv.deb.sha256"
-	mv -f "${saved}/udm-iptv.deb" "${UDM_IPTV_STATE_DIR}/udm-iptv.deb"
-	mv -f "${saved}/udm-iptv.deb.sha256" "${UDM_IPTV_STATE_DIR}/udm-iptv.deb.sha256"
+	mv -fT "${saved}/udm-iptv.deb" "${UDM_IPTV_STATE_DIR}/udm-iptv.deb"
+	mv -fT "${saved}/udm-iptv.deb.sha256" "${UDM_IPTV_STATE_DIR}/udm-iptv.deb.sha256"
 	rmdir "${saved}"
 	saved=
 }

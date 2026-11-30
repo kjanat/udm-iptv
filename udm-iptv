@@ -242,7 +242,7 @@ udm_iptv_persist() {
 		helper=$(mktemp "${UDM_IPTV_STATE_DIR}/.restore.XXXXXX")
 		cp /usr/lib/udm-iptv/udm-iptv-restore "${helper}"
 		chmod 700 "${helper}"
-		mv -f "${helper}" "${UDM_IPTV_STATE_DIR}/udm-iptv-restore"
+		mv -fT "${helper}" "${UDM_IPTV_STATE_DIR}/udm-iptv-restore"
 	fi
 
 	answers=$(wc -l <"${UDM_IPTV_STATE_DIR}/debconf.preseed")

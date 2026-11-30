@@ -105,6 +105,14 @@ cat >"${work}/bin/chown" <<'EOF'
 #!/bin/sh
 exit 0
 EOF
+cat >"${work}/bin/install" <<'EOF'
+#!/bin/sh
+set -eu
+test "$#" = 8
+test "$1:$2:$3:$4:$5:$6:$7" = '-d:-m:700:-o:root:-g:root'
+mkdir -p "$8"
+chmod 700 "$8"
+EOF
 cat >"${work}/bin/dpkg-query" <<'EOF'
 #!/bin/sh
 exit 1
@@ -394,25 +402,49 @@ test ! -e "${work}/extracted"
 	mkdir "${dest}"
 	cp "${work}/package.deb" "${dest}/udm-iptv.deb"
 	package_checksum="${package_sha}"
-	rm "${work}/state/udm-iptv.deb" "${work}/state/udm-iptv.deb.sha256"
 	printf 'must not change\n' >"${work}/outside"
-	ln -s "${work}/outside" "${work}/state/udm-iptv.deb"
-	ln -s "${work}/outside" "${work}/state/udm-iptv.deb.sha256"
-	save_recovery_package
-	test ! -L "${work}/state/udm-iptv.deb"
-	test ! -L "${work}/state/udm-iptv.deb.sha256"
-	grep -Fqx 'must not change' "${work}/outside"
-	cmp "${work}/package.deb" "${work}/state/udm-iptv.deb"
-	grep -Fqx "${package_sha}" "${work}/state/udm-iptv.deb.sha256"
+	mkdir "${work}/outside-directory"
+	for cache_target in "${work}/outside" "${work}/outside-directory"; do
+		rm "${work}/state/udm-iptv.deb" "${work}/state/udm-iptv.deb.sha256"
+		ln -s "${cache_target}" "${work}/state/udm-iptv.deb"
+		ln -s "${cache_target}" "${work}/state/udm-iptv.deb.sha256"
+		save_recovery_package
+		test ! -L "${work}/state/udm-iptv.deb"
+		test ! -L "${work}/state/udm-iptv.deb.sha256"
+		grep -Fqx 'must not change' "${work}/outside"
+		test -z "$(ls -A "${work}/outside-directory")"
+		cmp "${work}/package.deb" "${work}/state/udm-iptv.deb"
+		grep -Fqx "${package_sha}" "${work}/state/udm-iptv.deb.sha256"
+	done
 )
 reset_calls
 sh "${work}/udm-iptv-restore" >"${work}/output" 2>&1
 test -e "${work}/apt"
 test ! -e "${work}/network"
 
-# Redirect only the installed helper paths; never consult host installation
-# files when exercising upgrade failure and restore argument forwarding.
-sed "s|/usr/lib/udm-iptv/|${work}/lib/|g" "${root}/udm-iptv" >"${work}/udm-iptv"
+# Redirect installation paths and debconf data; never consult host state.
+sed "s|/usr/lib/udm-iptv/|${work}/lib/|g; s|/var/cache/debconf/|${work}/debconf/|g; s|/etc/udm-iptv.conf|${work}/config|g" \
+	"${root}/udm-iptv" >"${work}/udm-iptv"
+mkdir "${work}/debconf" "${work}/outside-helper-directory"
+printf 'Name: udm-iptv/wan-interface\nType: string\n' >"${work}/debconf/templates.dat"
+printf 'udm-iptv/wan-interface\teth4\n' >"${work}/debconf/values"
+printf 'must not change\n' >"${work}/outside-helper"
+cp "${root}/udm-iptv-restore" "${work}/lib/udm-iptv-restore"
+for helper_target in "${work}/outside-helper" "${work}/outside-helper-directory"; do
+	rm -f "${work}/state/udm-iptv-restore"
+	ln -s "${helper_target}" "${work}/state/udm-iptv-restore"
+	UDM_IPTV_DEBCONF_VALUES="${work}/debconf/values" \
+		sh "${work}/udm-iptv" persist >"${work}/output" 2>&1
+	test ! -L "${work}/state/udm-iptv-restore"
+	cmp "${work}/lib/udm-iptv-restore" "${work}/state/udm-iptv-restore"
+	grep -Fqx 'must not change' "${work}/outside-helper"
+	test -z "$(ls -A "${work}/outside-helper-directory")"
+done
+printf '\n# Updated fixture helper.\n' >>"${work}/lib/udm-iptv-restore"
+UDM_IPTV_DEBCONF_VALUES="${work}/debconf/values" \
+	sh "${work}/udm-iptv" persist >"${work}/output" 2>&1
+cmp "${work}/lib/udm-iptv-restore" "${work}/state/udm-iptv-restore"
+rm "${work}/lib/udm-iptv-restore"
 cp "${root}/udm-iptv-restore" "${work}/state/udm-iptv-restore"
 chmod 700 "${work}/state/udm-iptv-restore"
 reset_calls
