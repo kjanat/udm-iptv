@@ -8,6 +8,22 @@ ConditionPathExists=/data/udm-iptv/udm-iptv-restore
 
 [Service]
 Type=oneshot
+# APT/dpkg and service activation require root. Keep the helper confined;
+# the IPTV daemon is started by the system manager, outside this sandbox.
+# Use the default root identity: explicit User=root with this sandbox drops
+# CAP_SETUID on UniFi OS 6, preventing APT from switching to _apt.
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_FSETID CAP_SETGID CAP_SETUID CAP_SETFCAP CAP_SYS_CHROOT CAP_KILL
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 ExecStart=/data/udm-iptv/udm-iptv-restore
 TimeoutStartSec=2400
 

@@ -19,6 +19,16 @@ jobs:
       - name: Attest Packages
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with: { subject-path: "udm-iptv_*.deb" }
+      - name: Verify Release Provenance
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          UDM_IPTV_REPOSITORY: "${{ github.repository }}"
+          UDM_IPTV_SOURCE_ONLY: "1"
+        run: |
+          . udm-iptv/install.sh
+          for package in udm-iptv_*.deb; do
+            verify_release_attestation "${package}" "${GITHUB_REF}"
+          done
       - name: Upload Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

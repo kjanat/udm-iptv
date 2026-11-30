@@ -42,7 +42,9 @@ Ubiquiti's platform codes do not track its product lines. `UDRULT` is a Cloud Ga
 
 The model list and the firmware versions come from Ubiquiti's own catalogue, so a console Ubiquiti adds appears here without this table being the thing that decides it.
 
-For every pull request, the test installs the package on the previous firmware, persists it, transitions to the newest firmware that predates the pull request, and exercises the real restore unit. The five Dream Machines additionally run a 5.1.33 to 6.0.7 transition, using builds named by hand because Ubiquiti announces Early Access on community.ui.com and never indexes it in the firmware API. UDM Pro has additionally been verified on physical hardware across UniFi OS 5.1.26 to 5.1.31, including automatic package restoration and working live television. The other models have not yet been verified on physical hardware by this fork.
+For every pull request, the test installs the package on the previous firmware, persists it, transitions to the newest firmware that predates the pull request, and exercises the real restore unit. The five Dream Machines additionally run a 5.1.33 to 6.0.7 transition, using builds named by hand because Ubiquiti announces Early Access on community.ui.com and never indexes it in the firmware API. UDM Pro has additionally been verified on physical hardware across UniFi OS 5.1.26 to 5.1.31, including automatic package restoration and working live television.
+
+A user also reported successful automatic recovery and live television on a physical UCG Ultra across UniFi OS 5.1.33 to 6.0.19 using the earlier recovery-hardened 4.3.2 test build. A subsequent manual upgrade to 4.3.2.rcovery.1 passed installer health and recovery-integrity checks, and live television worked. Physical firmware recovery of that newer build, channel switching and long-duration playback have not been separately verified. The remaining models have not yet been verified on physical hardware by this fork.
 
 ## Global Design
 
@@ -116,13 +118,32 @@ Next, we will use the udm-iptv package to get IPTV working on your LAN. This pac
 
 ### Installation
 
-This fork is released from `kjanat/udm-iptv`; the installer, upgrade command and firmware restore fallback resolve to this repository by default.
+This fork is released from `kjanat/udm-iptv`; the installer and upgrade command resolve to this repository by default. Firmware recovery uses only the saved package.
 
-SSH into your machine and execute the commands below in UniFi OS (not in UbiOS).
+SSH into your machine and execute the commands below in UniFi OS (not in UbiOS). Obtain the full installer commit and its SHA-256 checksum through a trusted channel, and review that revision before executing it. Replace both placeholders below; never substitute `master`, `HEAD` or a tag for the full commit. Do not pipe a downloaded script directly into a shell.
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/kjanat/udm-iptv/master/install.sh)"
+(
+    set -eu
+    INSTALLER_COMMIT='<reviewed-full-40-character-commit>'
+    INSTALLER_SHA256='<trusted-installer-sha256>'
+    case "${INSTALLER_COMMIT}" in
+        *[!0-9a-f]*) echo 'A full lowercase commit SHA is required.' >&2; exit 1 ;;
+    esac
+    [ "${#INSTALLER_COMMIT}" -eq 40 ]
+    work=$(mktemp -d)
+    trap 'rm -rf "${work}"' EXIT
+    curl -fsSL --proto '=https' --proto-redir '=https' \
+        "https://raw.githubusercontent.com/kjanat/udm-iptv/${INSTALLER_COMMIT}/install.sh" \
+        -o "${work}/install.sh"
+    printf '%s  %s\n' "${INSTALLER_SHA256}" "${work}/install.sh" | sha256sum -c -
+    sh "${work}/install.sh"
+)
 ```
+
+The installer never downloads a replacement for itself. Its bootstrap checksum authenticates nothing unless you trust the source of the expected checksum and have reviewed the pinned code.
+
+Release installation requires an already trusted GitHub CLI **2.102.0 or newer**, `jq` and `sha256sum`. Install/update `gh` using its [official installation instructions](https://github.com/cli/cli/blob/trunk/docs/install_linux.md), not a binary downloaded by the IPTV installer. Authenticate `gh` on the device or provide `UDM_IPTV_TOKEN`/`GH_TOKEN` for attestation lookup. No verifier is downloaded automatically. See [Upgrading](#upgrading) for verification on a separate trusted machine when `gh` is unavailable on the device.
 
 This script will install the `udm-iptv` package onto your device. The package also enables Bash completion for new SSH sessions. To enable it in the current session immediately, run:
 
@@ -161,13 +182,14 @@ The installer reads the following environment variables:
 | UDM_IPTV_VERSION         | Release to install (default `4.3.2`)                                                   |
 | UDM_IPTV_REPOSITORY      | Repository to install from (default `kjanat/udm-iptv`)                                 |
 | UDM_IPTV_PACKAGE         | Package to install, as a URL or a path on the device                                   |
+| UDM_IPTV_SHA256          | Trusted package SHA-256; required for explicit packages, optional additional release pin |
 | UDM_IPTV_STATE_DIR       | Directory to save the answers, configuration and package in (default `/data/udm-iptv`) |
 | UDM_IPTV_PR              | Pull request whose build to install, as a number or `owner/repo#number`                |
 | UDM_IPTV_RUN             | Workflow run whose build to install, or `latest` for the newest successful one         |
 | UDM_IPTV_TOKEN           | Token with `actions:read`, required for `UDM_IPTV_PR` and `UDM_IPTV_RUN`               |
 | UDM_IPTV_TIMEOUT_SECONDS | Seconds to wait for a workflow run to finish (default `900`)                           |
 
-Artifacts are only downloadable with a token, including on public repositories. Releases are not, so `UDM_IPTV_VERSION` and `UDM_IPTV_REPOSITORY` need none.
+Artifacts are only downloadable with a token, including on public repositories. Release asset downloads are public, but release attestation lookup uses the GitHub CLI's authenticated API access.
 
 Copy a token to the device, keeping it out of the command line:
 
@@ -175,11 +197,11 @@ Copy a token to the device, keeping it out of the command line:
 gh auth token | ssh unifi 'cat > /tmp/.ghtok && chmod 600 /tmp/.ghtok'
 ```
 
-Install the build of a pull request, waiting for the workflow if it is still running:
+For an existing installation, use its local installer to install a pull-request build, waiting for the workflow if it is still running. For a first installation, set these environment variables before executing the verified installer above.
 
 ```sh
 ssh unifi 'UDM_IPTV_PR="kjanat/udm-iptv#123" UDM_IPTV_TOKEN=$(cat /tmp/.ghtok) \
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/kjanat/udm-iptv/master/install.sh)"'
+    sh /usr/lib/udm-iptv/install.sh'
 ```
 
 Remove the token when you are done:
@@ -200,7 +222,11 @@ If you experience any issues while setting up the service, please visit the [Tro
 
 A firmware update replaces the read-only layer of the root overlay and discards the writable layer below `/usr`, which removes `udm-iptv` and its service unit. `/etc` and `/data` survive. Your answers and your configuration are copied to `/data/udm-iptv` after every successful configuration, and the installer leaves a copy of the package there as well.
 
-`udm-iptv-restore.service` is installed in `/etc/systemd/system` and survives as well. On the first boot after an update it finds the daemon gone, waits for UniFi OS to finish reinstalling its own packages, and installs the saved copy, which needs no network access. When there is no saved copy it falls back to downloading the installer. Nothing needs to be enabled and nothing needs to be run afterwards.
+`udm-iptv-restore.service` is installed in `/etc/systemd/system` and survives as well. On the first boot after an update it finds the daemon gone, checks the saved package against its saved SHA-256 checksum, waits for UniFi OS to finish reinstalling its own packages, and installs the saved copy. No remote installer is downloaded or executed. Recovery fails closed if the package or checksum is missing, malformed or mismatched; reinstall manually using a trusted package and checksum in that case. Existing installations without a saved checksum need a verified reinstall before their next firmware update. `persist` refreshes configuration and the helper, but deliberately does not bless an unchecked package by generating a checksum.
+
+After installation, recovery enables and starts the service without restarting an instance already started by package configuration. It reuses the installed installer's health-check functions in source-only mode, without invoking installation logic. Recovery reports success only once the unit is enabled, its main process is a recognized proxy, and the process and restart count remain stable during observation. A readiness timeout or instability fails recovery with diagnostics. This checks runtime readiness, not successful multicast delivery: verify live television, channel switching and sustained playback separately.
+
+The saved directory is root-owned with mode `0700`. Its package checksum detects corruption, not malicious replacement by root, and is not a publisher signature. The recovery service still needs root for APT/dpkg, maintainer scripts and service activation; an unprivileged user cannot perform these operations. Its capability bounding set excludes network administration, raw sockets and system administration, and it uses `NoNewPrivileges`, a private temporary directory and systemd protection for homes, kernel settings/modules and control groups. Package-manager waits inspect kernel lock records without requiring process-tracing privileges. Package dependencies may still be fetched by APT if unavailable locally; the saved IPTV package itself needs no network access.
 
 The same restore runs on demand and does nothing while the service is running, so it is also safe to schedule from another always-on host:
 
@@ -210,17 +236,23 @@ ssh unifi /data/udm-iptv/udm-iptv-restore
 
 `udm-iptv restore` is the same thing for as long as the package is installed, and `udm-iptv persist` refreshes the saved copy, which is only useful if you edit `/etc/udm-iptv.conf` by hand instead of using `udm-iptv configure`.
 
+Before a firmware update, run `udm-iptv restore --check` as root. Unlike ordinary restore, this checks the saved package even while IPTV is running, without installing packages or restarting services. It checks local recovery integrity, not publisher provenance or future firmware compatibility. If an older installation has no checksum, do not generate one from its unchecked cache: force a verified reinstall of the intended release using the reviewed installer, then repeat the readiness check. Back up your configuration before migration; neither `persist` nor the readiness check performs a reinstall.
+
+Migration requires a published package containing these fixes, or a separately reviewed local build with a trusted checksum. Do not reinstall an older vulnerable release merely because its signature is valid. Once a fixed release is available, run the reviewed installer with `UDM_IPTV_FORCE=true UDM_IPTV_VERSION='<fixed-release-version>'`, then run `udm-iptv restore --check`. This also refreshes the packaged recovery helper and hardened unit; no connected gateway is upgraded automatically by these repository changes.
+
 The restore reads the following environment variables:
 
 | Variable                 | Description                                                                               |
 | ------------------------ | ----------------------------------------------------------------------------------------- |
 | UDM_IPTV_STATE_DIR       | Directory holding the saved answers, configuration and package (default `/data/udm-iptv`) |
-| UDM_IPTV_REPOSITORY      | Repository to fall back to when no package was saved (default `kjanat/udm-iptv`)          |
-| UDM_IPTV_BRANCH          | Branch or commit to take that installer from (default `HEAD`)                             |
 | UDM_IPTV_LOCK_TIMEOUT    | Seconds to wait for the package manager to free the dpkg lock (default `1800`)            |
 | UDM_IPTV_SYSTEMD_TIMEOUT | Seconds to retry service activation while systemd reloads (default `60`)                  |
+| UDM_IPTV_SERVICE_START_TIMEOUT_SECONDS | Seconds to wait for the proxy to become ready (default `30`)               |
+| UDM_IPTV_SERVICE_STABILITY_SECONDS | Seconds to observe the ready proxy for instability (default `6`)               |
 
 `udm-iptv-restore.service` runs `/data/udm-iptv/udm-iptv-restore` by its literal path, so a different `UDM_IPTV_STATE_DIR` needs the unit adjusted to match.
+
+`UDM_IPTV_REPOSITORY`, `UDM_IPTV_BRANCH` and `UDM_IPTV_NETWORK_TIMEOUT` no longer affect recovery. Keep the state directory and all its parent directories under root control; do not put recovery state in a user-writable location.
 
 ### Configuration
 
@@ -260,16 +292,37 @@ By default this resolves and installs the latest published release. The command 
 ```sh
 udm-iptv upgrade --version 4.3.2
 udm-iptv upgrade --prerelease
-udm-iptv upgrade --package /data/udm-iptv/udm-iptv.deb
+udm-iptv upgrade --package /path/to/udm-iptv.deb --sha256 TRUSTED_64_DIGIT_SHA256
 udm-iptv upgrade --pr kjanat/udm-iptv#123 --token-file /tmp/.ghtok
 udm-iptv upgrade --run latest --token-file /tmp/.ghtok
 ```
 
 An upgrade stops before downloading when the selected release is already installed. Use `udm-iptv upgrade --force` to download and reinstall it anyway.
 
+Before any package inspection or APT operation, the installer verifies SHA-256. Releases use the selected asset's `digest` from GitHub's HTTPS API (requires `jq`); Actions downloads use the archive digest from that API before extraction. A missing digest fails closed unless an explicit trusted package checksum is supplied for a release. Every release install also verifies its GitHub attestation using the exact expected repository, `.github/workflows/release.yml` certificate identity, selected tag ref, GitHub Actions OIDC issuer and SLSA provenance predicate, and rejects self-hosted builders. A missing verifier, old CLI, unavailable attestation or failed policy stops installation; supplying `--sha256` does not bypass this release policy. The release workflow checks its own attestations with the same policy before publication.
+
+Attestations verify the package's recorded build origin, not whether that code is safe. SHA-256 alone checks integrity against expected bytes and is not independent publisher authentication. PR/run artifacts are not release-attested; those explicit development installs retain archive-integrity verification and print a warning that their workflow/code must be trusted.
+
+Explicit package URLs/local files require `--sha256` (or `UDM_IPTV_SHA256` for direct `install.sh` use) and deliberately use that independently obtained checksum as the trust anchor, with a warning that release attestation was not checked. This supports reviewed local builds and gateways without `gh`. For a published package, first verify it on a separate trusted machine with an up-to-date `gh`, using the expected repository, workflow and release tag. For example, this prints a checksum **only if** provenance verification succeeds:
+
+```sh
+gh attestation verify ./udm-iptv_4.3.2_all.deb \
+    --hostname github.com --repo kjanat/udm-iptv \
+    --cert-identity 'https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.2' \
+    --source-ref refs/tags/v4.3.2 \
+    --cert-oidc-issuer https://token.actions.githubusercontent.com \
+    --predicate-type https://slsa.dev/provenance/v1 \
+    --deny-self-hosted-runners &&
+    sha256sum ./udm-iptv_4.3.2_all.deb
+```
+
+Replace the example package/tag with the intended fixed release, then transfer those same verified bytes and the resulting checksum to the gateway. Do not calculate a checksum from an unverified download and call it authentication. Offline firmware recovery rechecks the root-protected cached package/checksum and does not need `gh` or network access for provenance lookup.
+
 Run `udm-iptv upgrade --help` for the complete option list. Firmware restoration always uses the saved package and never upgrades automatically; this keeps a firmware update separate from a package update.
 
 If that command does not exist, please re-run the installation script.
+
+If the packaged installer is missing, `upgrade` stops rather than downloading a script. `--branch` is no longer supported; use the reviewed, commit-pinned bootstrap procedure for a manual reinstall.
 
 ### Removal
 

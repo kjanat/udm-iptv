@@ -30,14 +30,34 @@ case ${1:-} in
 			--pid-file=/run/udm-iptv-test/dnsmasq.pid
 		;;
 	lock)
-		# Restore uses fuser to detect package-manager activity. Signal readiness
-		# only after opening the file, before restore is allowed to start.
-		exec 9>/var/lib/dpkg/lock
-		systemd-notify --ready
-		exec sleep "$2"
+		# Hold the same POSIX lock as dpkg, then signal readiness.
+		exec python3 - "$2" <<'PY'
+import fcntl
+import subprocess
+import sys
+import time
+
+with open("/var/lib/dpkg/lock", "a") as lock:
+    fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    subprocess.run(["systemd-notify", "--ready"], check=True)
+    time.sleep(float(sys.argv[1]))
+PY
+		;;
+	recovery-sandbox)
+		[ "$(id -u)" -eq 0 ]
+		[ "$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' /proc/self/status)" = 1 ]
+		for capability_set in CapEff CapPrm CapBnd; do
+			caps=$(sed -n "s/^${capability_set}:[[:space:]]*//p" /proc/self/status)
+			# NET_ADMIN, NET_RAW, SYS_MODULE and SYS_ADMIN must be absent.
+			if [ -z "${caps}" ] || [ "$((0x${caps} & 0x213000))" -ne 0 ]; then
+				echo "error: Recovery retains network/module/system administration capabilities." >&2
+				exit 1
+			fi
+		done
+		echo "Recovery sandbox verified."
 		;;
 	*)
-		echo "usage: $0 dhcp | lock <seconds>" >&2
+		echo "usage: $0 dhcp | lock <seconds> | recovery-sandbox" >&2
 		exit 2
 		;;
 esac
