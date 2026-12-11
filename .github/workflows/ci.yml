@@ -196,6 +196,8 @@ jobs:
       - *Checkout
       - *Go
       - *dlArtefacts
+      - name: Load the legacy iptables NAT table into the runner kernel
+        run: sudo modprobe iptable_nat
       - name: Test firmware installation, reboot and offline recovery
         env: { UDM_IPTV_FIRMWARE_EVIDENCE: "${{ runner.temp }}/firmware-evidence" }
         run: go test -tags firmware -v -count=1 -timeout=20m ./tests/firmware

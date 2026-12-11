@@ -81,6 +81,8 @@ jobs:
       - name: Build missing firmware images
         env: { CACHE: "${{ runner.temp }}/unifi-os" }
         run: go run ./cmd/firmware --track "${TRACK}" build
+      - name: Load the legacy iptables NAT table into the runner kernel
+        run: sudo modprobe iptable_nat
       - name: Test installation, reboot and offline recovery
         env: { UDM_IPTV_FIRMWARE_EVIDENCE: "${{ runner.temp }}/firmware-evidence" }
         run: go test -tags firmware -v -count=1 -timeout=20m ./tests/firmware
