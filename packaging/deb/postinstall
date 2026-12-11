@@ -8,6 +8,12 @@ command=/usr/local/bin/udm-iptv
 
 db_get udm-iptv/profile
 profile=${RET:-kpn}
+for question in wan-port profile-note wan-interface wan-vlan-separate wan-vlan \
+	wan-vlan-interface wan-vlan-mac wan-ranges wan-ranges-gw-dest wan-dhcp \
+	wan-dhcp-options wan-static-ip lan-interfaces igmpproxy-program \
+	igmpproxy-quickleave igmpproxy-debug igmpproxy-igmp-version; do
+	db_unregister "udm-iptv/${question}" || true
+done
 db_stop
 
 # Exit status 3 means no saved or importable configuration.

@@ -30,14 +30,31 @@ type SystemBackend struct {
 	Saved, Healthy func(config.Config)
 }
 
-var errAlreadyInstalled = errors.New("udm-iptv is already installed; use --force to replace it")
+var (
+	errAlreadyInstalled     = errors.New("udm-iptv is already installed; use --force to replace it")
+	errActiveStateIsNotText = errors.New("systemd reported an ActiveState that is not text")
+)
 
 const (
 	unitPath       = "/etc/systemd/system/udm-iptv.service"
 	tmpfilesPath   = "/etc/tmpfiles.d/udm-iptv.conf"
 	commandPath    = "/usr/local/bin/udm-iptv"
 	completionPath = "/etc/bash_completion.d/udm-iptv"
+
+	serviceEnablementLinkPath      = "/etc/systemd/system/multi-user.target.wants/udm-iptv.service"
+	legacyPackageConfigurationPath = "/etc/udm-iptv.conf"
+	legacyConfigurationBackupName  = "legacy.conf"
+	obsoleteRestoreUnitName        = "udm-iptv-restore.service"
+	obsoleteRestoreUnitPath        = "/etc/systemd/system/udm-iptv-restore.service"
 )
+
+type obsoleteUnitControl struct {
+	activeState func(context.Context, string) (string, error)
+	stop        func(context.Context, string) error
+	resetFailed func(context.Context, string) error
+	reload      func(context.Context) error
+	disconnect  func()
+}
 
 // PreserveProxy snapshots program and its ELF dependencies for offline recovery.
 func PreserveProxy(stateDir, program string) error {
@@ -135,8 +152,15 @@ func (backend SystemBackend) CheckHealth(ctx context.Context, _ Plan) error {
 }
 
 // Cleanup removes obsolete legacy recovery files.
-func (backend SystemBackend) Cleanup(_ context.Context, plan Plan) error {
+func (backend SystemBackend) Cleanup(ctx context.Context, plan Plan) error {
+	if err := retireObsoleteRestoreUnit(ctx, obsoleteRestoreUnitPath, connectObsoleteUnitControl); err != nil {
+		return err
+	}
 	if err := removeObsoleteLegacyFiles(plan.StateDir); err != nil {
+		return err
+	}
+	backup := filepath.Join(plan.StateDir, legacyConfigurationBackupName)
+	if err := moveLegacyPackageConfigurationToBackup(legacyPackageConfigurationPath, backup); err != nil {
 		return err
 	}
 	if backend.Healthy != nil {
@@ -145,15 +169,104 @@ func (backend SystemBackend) Cleanup(_ context.Context, plan Plan) error {
 	return nil
 }
 
+func connectObsoleteUnitControl(ctx context.Context) (obsoleteUnitControl, error) {
+	connection, err := systemd.NewSystemConnectionContext(ctx)
+	if err != nil {
+		return obsoleteUnitControl{}, fmt.Errorf("connect to systemd: %w", err)
+	}
+
+	return obsoleteUnitControl{
+		activeState: func(ctx context.Context, unit string) (string, error) {
+			property, err := connection.GetUnitPropertyContext(ctx, unit, "ActiveState")
+			if err != nil {
+				return "", fmt.Errorf("read ActiveState: %w", err)
+			}
+			state, ok := property.Value.Value().(string)
+			if !ok {
+				return "", errActiveStateIsNotText
+			}
+
+			return state, nil
+		},
+		stop:        func(ctx context.Context, unit string) error { return service.Stop(ctx, connection, unit) },
+		resetFailed: connection.ResetFailedUnitContext,
+		reload:      connection.ReloadContext,
+		disconnect:  connection.Close,
+	}, nil
+}
+
+// systemd keeps a unit whose file is deleted loaded until the unit is
+// inactive and systemd reloads.
+func retireObsoleteRestoreUnit(ctx context.Context, unitFile string, connect func(context.Context) (obsoleteUnitControl, error)) error {
+	if _, err := os.Lstat(unitFile); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect obsolete unit file %s: %w", unitFile, err)
+	}
+	control, err := connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer control.disconnect()
+	if err := quiesceObsoleteRestoreUnit(ctx, control); err != nil {
+		return err
+	}
+	if err := os.Remove(unitFile); err != nil {
+		return fmt.Errorf("remove obsolete unit file %s: %w", unitFile, err)
+	}
+	if err := control.reload(ctx); err != nil {
+		return fmt.Errorf("reload systemd after removing %s: %w", obsoleteRestoreUnitName, err)
+	}
+
+	return nil
+}
+
+func quiesceObsoleteRestoreUnit(ctx context.Context, control obsoleteUnitControl) error {
+	state, err := control.activeState(ctx, obsoleteRestoreUnitName)
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", obsoleteRestoreUnitName, err)
+	}
+	switch state {
+	case "inactive":
+	case "failed":
+		if err := control.resetFailed(ctx, obsoleteRestoreUnitName); err != nil {
+			return fmt.Errorf("reset failed %s: %w", obsoleteRestoreUnitName, err)
+		}
+	default:
+		if err := control.stop(ctx, obsoleteRestoreUnitName); err != nil {
+			return fmt.Errorf("stop %s: %w", obsoleteRestoreUnitName, err)
+		}
+	}
+
+	return nil
+}
+
+func moveLegacyPackageConfigurationToBackup(packageConfigurationPath, backupPath string) error {
+	data, err := os.ReadFile(packageConfigurationPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read legacy configuration %s: %w", packageConfigurationPath, err)
+	}
+	if err := atomicfile.Write(backupPath, data, filemode.PrivateFile); err != nil {
+		return fmt.Errorf("back up legacy configuration to %s: %w", backupPath, err)
+	}
+	if err := os.Remove(packageConfigurationPath); err != nil {
+		return fmt.Errorf("remove legacy configuration %s: %w", packageConfigurationPath, err)
+	}
+
+	return nil
+}
+
 func removeObsoleteLegacyFiles(stateDir string) error {
 	for _, obsolete := range []string{
-		"/etc/systemd/system/udm-iptv-restore.service",
+		obsoleteRestoreUnitPath,
 		"/etc/systemd/system/multi-user.target.wants/udm-iptv-restore.service",
 		filepath.Join(stateDir, "udm-iptv-restore"),
 		filepath.Join(stateDir, "udm-iptv.deb"),
 		filepath.Join(stateDir, "debconf.preseed"),
 		filepath.Join(stateDir, "udm-iptv.conf"),
-		filepath.Join(stateDir, "legacy.conf"),
 		filepath.Join(stateDir, legacyNetworkPending),
 	} {
 		err := os.Remove(obsolete)
@@ -294,6 +407,11 @@ func activateService(ctx context.Context) error {
 		return fmt.Errorf("connect to systemd: %w", err)
 	}
 	defer connection.Close()
+	// systemd keeps an enablement link whose target has the unit's name, even
+	// when that target was the v4 unit under /lib that dpkg removed.
+	if err := replaceSymlink(unitPath, serviceEnablementLinkPath); err != nil {
+		return err
+	}
 	if err := connection.ReloadContext(ctx); err != nil {
 		return fmt.Errorf("reload systemd: %w", err)
 	}

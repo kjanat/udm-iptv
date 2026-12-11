@@ -183,7 +183,15 @@ grep -qx 'upstream iptv' /run/udm-iptv/proxy.conf
 grep -qx 'downstream br0' /run/udm-iptv/proxy.conf
 test ! -e /run/igmpproxy.iptv.conf
 test ! -e /data/udm-iptv/legacy-network.pending
-test ! -e /etc/systemd/system/udm-iptv-restore.service`)
+test ! -e /etc/systemd/system/udm-iptv-restore.service
+test "$(readlink /etc/systemd/system/multi-user.target.wants/udm-iptv.service)" = /etc/systemd/system/udm-iptv.service
+test "$(systemctl show -p LoadState --value udm-iptv-restore.service)" = not-found
+test ! -e /etc/udm-iptv.conf
+test -f /data/udm-iptv/legacy.conf
+test ! -e /data/udm-iptv/udm-iptv.conf
+test ! -e /data/udm-iptv/debconf.preseed
+test "$(debconf-show udm-iptv | wc -l)" = 1
+debconf-show udm-iptv | grep -q 'udm-iptv/profile:'`)
 	for _, destination := range kpnDestinations {
 		h.inside(name, "sh", "-ec", `if iptables -t nat -C POSTROUTING -d "$1" -o iptv -j MASQUERADE 2>/dev/null; then exit 1; fi`, "legacy-nat", destination)
 	}
