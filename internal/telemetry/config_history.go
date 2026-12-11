@@ -384,6 +384,9 @@ func (r *Reporter) filterResearchLog(log *sentry.Log) *sentry.Log {
 		r.deliveryIssue("presets", "decode research payload: "+err.Error())
 		return nil
 	}
+	if report.Observation != nil {
+		report.Observation.Snapshot = newReportAddressAliases().redactBytes(report.Observation.Snapshot)
+	}
 	if !r.networkEnabled() {
 		report.Network = nil
 	} else if report.Network != nil {

@@ -2,7 +2,6 @@
 package telemetry
 
 import (
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -535,6 +534,7 @@ func (r *Reporter) filterEvent(event *sentry.Event, _ *sentry.EventHint) *sentry
 	if event.Transaction == researchTransaction || !r.allowsEvent(event) {
 		return nil
 	}
+	redactEventAddresses(event)
 	event.Release, event.Dist, event.Environment = r.release, r.dist, r.environment
 	event.User = sentry.User{ID: r.installationID()}
 	if event.Tags == nil {
@@ -568,19 +568,7 @@ func Attach(ctx context.Context, diagnostics []byte) {
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	attachment := &sentry.Attachment{Filename: attachmentName, ContentType: "text/plain", Payload: append([]byte(nil), diagnostics...)}
-	if len(diagnostics) > attachmentCompressionThreshold {
-		var compressed strings.Builder
-		writer := gzip.NewWriter(&compressed)
-		_, writeErr := writer.Write(diagnostics)
-		closeErr := writer.Close()
-		if writeErr == nil && closeErr == nil {
-			attachment.Filename += ".gz"
-			attachment.ContentType = "application/gzip"
-			attachment.Payload = []byte(compressed.String())
-		}
-	}
-	store.items = append(store.items, attachment)
+	store.items = append(store.items, &sentry.Attachment{Filename: attachmentName, ContentType: "text/plain", Payload: append([]byte(nil), diagnostics...)})
 }
 
 // HTTPTransport wraps base so every outgoing request becomes an http.client
@@ -688,7 +676,9 @@ func (r *Reporter) filterLog(log *sentry.Log) *sentry.Log {
 	if !r.settings.Logs || !r.allow("logs", logsPerMinute) {
 		return nil
 	}
-	log.Attributes = r.mergeAttributes(log.Attributes)
+	aliases := newReportAddressAliases()
+	log.Body = aliases.redactString(log.Body)
+	log.Attributes = r.mergeAttributes(aliases.redactStringAttributes(log.Attributes))
 
 	return log
 }

@@ -65,12 +65,39 @@ Network identity lookup reads your WAN address from the kernel and matches it ag
 Sentry also sees your connection's public IP during reporting.
 Disabling network identity removes the IP, ASN and PTR fields and the lookups.
 
-Automatic telemetry does not attach packet payloads or the files written by `udm-iptv diagnose --capture`. SDK collection of HTTP headers, cookies and request bodies is disabled. Enabled error reports, diagnostic attachments and program logs retain their original text; their content is not redacted.
+Packet payloads and the files of `udm-iptv diagnose --capture` stay on the router. SDK collection of HTTP headers, cookies and request bodies is off. Error reports, diagnostic attachments and program logs carry their text with addresses replaced, see [Address redaction](#address-redaction).
 
 The maintainer controls Sentry access and retention.
 The CLI cannot delete reports already received by Sentry.
 Disabling reporting stops new events; queued requests may finish.
 Reporting failures do not prevent IPTV operations.
+
+## Address redaction
+
+Error reports, traces and program logs replace every IPv4, IPv6 and MAC address with an alias before they leave the router. The replacement covers exception and panic text, breadcrumbs, span descriptions and span data, log lines and their text attributes, the diagnostics attachment, the subprocess output attachments and the diagnostics snapshot of an hourly observation.
+
+| Address                                         | Alias                 |
+| ----------------------------------------------- | --------------------- |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | `<private-ip-N>`      |
+| `100.64.0.0/10`                                 | `<carrier-nat-ip-N>`  |
+| `169.254.0.0/16`                                | `<link-local-ip-N>`   |
+| `224.0.0.0/4`                                   | `<multicast-group-N>` |
+| Any other IPv4 address                          | `<public-ip-N>`       |
+| Any IPv6 address                                | `<ipv6-address-N>`    |
+| MAC address written with colons, dashes or dots | `<mac-N>`             |
+
+One address has one alias inside one report, and the numbering starts at 1 in every report. A prefix length, a zone and a port follow the alias as written: `<private-ip-1>/24`, `<ipv6-address-1>%iptv`, `<private-ip-2>:53`. A dotted number with four parts, such as a version `1.2.3.4`, counts as an IPv4 address.
+
+Sent as is:
+
+- `0.0.0.0/8`, `127.0.0.0/8`, `255.0.0.0/8` with its netmasks and the broadcast address, `::` and `::1`.
+- The configuration report of `--telemetry-presets`: the complete configuration file with its MAC, static address, routes and NAT destinations.
+- The network identity of `--telemetry-network-identity`: public IP, ASN, PTR and the text of a lookup error.
+- Metric attributes. `nat.destination.packets` carries the configured NAT destination prefix.
+- Tags that udm-iptv sets itself: release, model, firmware, proxy inventory and installation ID.
+- Hostnames, interface names and file paths.
+
+`udm-iptv diagnose`, capture files, the local service log and the failure diagnostics on the terminal show the original addresses.
 
 ## Reporting priorities
 
@@ -82,7 +109,7 @@ Reporting failures do not prevent IPTV operations.
 
 ## Delivery diagnostics
 
-Error messages, panic values and diagnostic attachments retain their content. Diagnostic reports larger than 256 KiB use gzip compression. Recent subprocess attachments have the separate tail limits described above.
+Error messages, panic values and diagnostic attachments carry their full text after address redaction. Diagnostic reports larger than 256 KiB use gzip compression. Subprocess attachments have the separate tail limits described above.
 
 Reporting remains bounded per category. Existing minute/day budgets are backstops, separate from content selection. Exhausted budgets, inaccessible settings or rate files, queue flush timeouts, transport errors and server rejections do not print automatic delivery warnings to stderr. SDK client reports describe queue and backoff losses, but may remain unsent when a short invocation exits. A successful queue flush is not an acknowledgement from Sentry. Configuration and observation reporting return queue/encoding/flush failures to their callers; automatic configuration reporting is best effort and local configuration history remains intact.
 

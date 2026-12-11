@@ -27,6 +27,12 @@ const failureJournalMessage = "DHCP bound on iptv: address 10.207.79.141, router
 
 var errHealthFailureOutput = errors.New("diagnostic terminal closed")
 
+var failureJournalAliases = strings.NewReplacer("10.207.79.141", "<private-ip-1>", "10.207.79.1", "<private-ip-2>", "192.168.10.152", "<private-ip-3>")
+
+func reportedFailureDiagnostics(local []byte) []byte {
+	return []byte(failureJournalAliases.Replace(string(local)))
+}
+
 type healthFailureOutput struct{}
 
 func (healthFailureOutput) Write([]byte) (int, error) { return 0, errHealthFailureOutput }
@@ -59,8 +65,8 @@ func TestActivationFailureRetainsLocalAndReportedDiagnostics(t *testing.T) {
 			if strings.Count(local.String(), "=== udm-iptv failure diagnostics ===") != 1 || !strings.Contains(local.String(), failureJournalMessage) {
 				t.Fatalf("activation failure omitted or duplicated diagnostics: %s", local.String())
 			}
-			if !bytes.Equal(healthFailureAttachment(t, capture.output()), local.Bytes()) {
-				t.Fatal("reported activation failure lost diagnostic evidence")
+			if !bytes.Equal(healthFailureAttachment(t, capture.output()), reportedFailureDiagnostics(local.Bytes())) {
+				t.Fatal("reported activation failure differs from the local diagnostics with aliased addresses")
 			}
 		})
 	}
@@ -97,8 +103,8 @@ func TestFreshInstallActivationFailureUsesSavedTelemetry(t *testing.T) {
 	}) {
 		t.Fatalf("first installation lost its activation error: %+v", failure)
 	}
-	if !bytes.Equal(healthFailureAttachment(t, output), local.Bytes()) {
-		t.Fatal("first installation did not report its diagnostic evidence")
+	if !bytes.Equal(healthFailureAttachment(t, output), reportedFailureDiagnostics(local.Bytes())) {
+		t.Fatal("first installation report differs from the local diagnostics with aliased addresses")
 	}
 }
 
@@ -116,12 +122,21 @@ func TestHealthFailurePreservesSnapshotLeaseOptions(t *testing.T) {
 		return errors.Join(errPrivateFailure, application.publishFailureDiagnostics(ctx, []byte(report)))
 	})
 	attachment := string(healthFailureAttachment(t, capture.output()))
-	if attachment != report || local.String() != report {
-		t.Fatal("local or outbound snapshot differs from collected report")
+	if local.String() != report {
+		t.Fatal("local snapshot differs from collected report")
 	}
-	for _, value := range []string{"10.207.79.141/20", "vendorclass=IPTV_RG", "staticroutes=10.0.0.0/8 10.207.79.1", failureJournalMessage} {
+	aliases := strings.NewReplacer("10.207.79.141", "<private-ip-1>", "10.0.0.0", "<private-ip-2>", "10.207.79.1", "<private-ip-3>", "192.168.10.152", "<private-ip-4>")
+	if attachment != aliases.Replace(report) {
+		t.Fatalf("outbound snapshot:\n%s\nlocal snapshot:\n%s", attachment, report)
+	}
+	for _, value := range []string{"<private-ip-1>/20", "255.255.240.0", "vendorclass=IPTV_RG", "staticroutes=<private-ip-2>/8 <private-ip-3>"} {
 		if !strings.Contains(attachment, value) {
-			t.Fatalf("missing diagnostic evidence %q", value)
+			t.Fatalf("outbound snapshot omits %q", value)
+		}
+	}
+	for _, value := range []string{"10.207.79.141/20", "255.255.240.0", "staticroutes=10.0.0.0/8 10.207.79.1", failureJournalMessage} {
+		if !strings.Contains(local.String(), value) {
+			t.Fatalf("local snapshot omits %q", value)
 		}
 	}
 }
@@ -138,11 +153,14 @@ func TestHealthFailureAttachmentMatchesLocalReport(t *testing.T) {
 		t.Fatalf("lost original failure: %v", err)
 	}
 	attachment := healthFailureAttachment(t, capture.output())
-	if !bytes.Equal(attachment, local.Bytes()) {
-		t.Fatalf("attachment differs from local report:\n%s\nlocal:\n%s", attachment, local.Bytes())
+	if !bytes.Equal(attachment, reportedFailureDiagnostics(local.Bytes())) {
+		t.Fatalf("attachment differs from local report with aliased addresses:\n%s\nlocal:\n%s", attachment, local.Bytes())
 	}
-	if !strings.Contains(string(attachment), failureJournalMessage) {
-		t.Fatal("lost original journal message, addresses or DHCP option values")
+	if !strings.Contains(local.String(), failureJournalMessage) {
+		t.Fatal("local report lost the journal message, addresses or DHCP option values")
+	}
+	if !bytes.Contains(attachment, reportedFailureDiagnostics([]byte(failureJournalMessage))) {
+		t.Fatal("attachment lost the journal message or DHCP option values")
 	}
 }
 
@@ -156,7 +174,7 @@ func TestHealthFailureLocalWriteErrorDoesNotStarveAttachment(t *testing.T) {
 	if !errors.Is(err, errPrivateFailure) || !errors.Is(err, errHealthFailureOutput) {
 		t.Fatalf("lost health or output error: %v", err)
 	}
-	if !strings.Contains(string(healthFailureAttachment(t, capture.output())), failureJournalMessage) {
+	if !bytes.Contains(healthFailureAttachment(t, capture.output()), reportedFailureDiagnostics([]byte(failureJournalMessage))) {
 		t.Fatal("local output failure starved the diagnostic attachment")
 	}
 }
