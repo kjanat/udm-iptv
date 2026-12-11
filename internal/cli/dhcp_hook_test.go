@@ -3,11 +3,14 @@ package cli
 import (
 	"io"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/config/configtest"
+	"github.com/kjanat/udm-iptv/internal/network"
 )
 
 func TestRecoverableDHCPHooksDoNotReportExceptions(t *testing.T) {
@@ -36,5 +39,24 @@ func TestRecoverableDHCPHooksDoNotReportExceptions(t *testing.T) {
 				t.Fatalf("expected warning without exception: %s", reported)
 			}
 		})
+	}
+}
+
+func TestLeaseRoutingFromConfigurationCarriesNATDestinations(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.json")
+	value := configtest.Custom()
+	value.WAN.DHCPRoutes = config.RoutesNATDestinations
+	value.WAN.NATDestinations = []string{"10.0.0.0/8", "85.206.131.0/24"}
+	if err := config.Save(path, value); err != nil {
+		t.Fatal(err)
+	}
+	routing := leaseRoutingFromConfiguration(path, config.RoutesNoDefault)
+	if routing.Policy != config.RoutesNATDestinations || !slices.Equal(routing.RouterOptionDestinations, value.WAN.NATDestinations) {
+		t.Fatalf("routing = %+v", routing)
+	}
+	missing := leaseRoutingFromConfiguration(filepath.Join(t.TempDir(), "missing.json"), config.RoutesNone)
+	if !reflect.DeepEqual(missing, network.LeaseRouting{Policy: config.RoutesNone}) {
+		t.Fatalf("fallback routing = %+v", missing)
 	}
 }

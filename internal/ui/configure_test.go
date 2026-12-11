@@ -734,3 +734,16 @@ func TestFieldKeysCoverTheForm(t *testing.T) {
 		}
 	}
 }
+
+func TestDHCPRoutePolicySelectSavesNATDestinations(t *testing.T) {
+	t.Parallel()
+	selectedPolicy := config.RoutesNoDefault
+	field := wizardForm(newPage(dhcpRoutePolicySelect(&selectedPolicy))).Form.GetFocusedField()
+	field.Focus()
+	_, _ = field.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	_, _ = field.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	_, _ = field.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if selectedPolicy != config.RoutesNATDestinations {
+		t.Fatalf("saved %q, want %q", selectedPolicy, config.RoutesNATDestinations)
+	}
+}

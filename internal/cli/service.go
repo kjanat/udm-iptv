@@ -67,10 +67,7 @@ func (application *Application) runDHCPHook(ctx context.Context, action string, 
 	if action == "leasefail" || action == "nak" {
 		return application.dhcpRetryWarning(ctx, action)
 	}
-	routing := network.LeaseRouting{Policy: fallback}
-	if value, err := config.Load(application.ConfigPath); err == nil {
-		routing = network.LeaseRouting{Policy: value.WAN.DHCPRoutes, RouterOptionDestinations: value.WAN.NATDestinations}
-	}
+	routing := leaseRoutingFromConfiguration(application.ConfigPath, fallback)
 	lease, err := network.LeaseFromEnvironment(action)
 	if err != nil {
 		return fmt.Errorf("read the DHCP lease from the environment: %w", err)
@@ -81,6 +78,15 @@ func (application *Application) runDHCPHook(ctx context.Context, action string, 
 	}
 
 	return applyDHCPHook(action, &lease, previous, owner, routing)
+}
+
+func leaseRoutingFromConfiguration(configPath string, fallback config.RoutePolicy) network.LeaseRouting {
+	value, err := config.Load(configPath)
+	if err != nil {
+		return network.LeaseRouting{Policy: fallback}
+	}
+
+	return network.LeaseRouting{Policy: value.WAN.DHCPRoutes, RouterOptionDestinations: value.WAN.NATDestinations}
 }
 
 func applyDHCPHook(action string, lease *network.Lease, previous network.Lease, owner string, routing network.LeaseRouting) error {

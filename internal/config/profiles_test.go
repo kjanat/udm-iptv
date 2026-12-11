@@ -138,6 +138,7 @@ func profileSchemaRejections() map[string]profileEdit {
 		"octet out of range":   func(_, _, w map[string]any) { w["natDestinations"] = []string{"256.0.0.0/8"} },
 		"prefix too long":      func(_, _, w map[string]any) { w["natDestinations"] = []string{"10.0.0.0/33"} },
 		"ipv6":                 func(_, _, w map[string]any) { w["natDestinations"] = []string{"::/0"} },
+		"unknown dhcpRoutes":   func(_, _, w map[string]any) { w["dhcpRoutes"] = "everything" },
 		"vlan too high":        func(_, _, w map[string]any) { w["vlan"] = 4095 },
 		"vlan negative":        func(_, _, w map[string]any) { w["vlan"] = -1 },
 		"vlan float":           func(_, _, w map[string]any) { w["vlan"] = 4.5 },

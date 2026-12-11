@@ -529,14 +529,7 @@ func uplinkPages(value *config.Config, note string, fields *formValues) []*page 
 			huh.NewInput().Key("dhcp-options").Title("DHCP client options").
 				Description("Space-separated flags and values. Keep the provider profile's defaults unless instructed otherwise.").
 				Value(&fields.dhcpOptions),
-			huh.NewSelect[config.RoutePolicy]().Key("dhcp-routes").Title("Which routes should we accept from your provider?").
-				Description("These tell the router where to send traffic. The right choice depends on your provider and setup.").
-				Options(
-					huh.NewOption("Routes to specific networks only (recommended)", config.RoutesNoDefault),
-					huh.NewOption("Also accept a route for all other destinations", config.RoutesAllowDefault),
-					huh.NewOption("Route only the NAT destinations through the provider's router", config.RoutesNATDestinations),
-					huh.NewOption("Do not configure automatically (already set up separately)", config.RoutesNone),
-				).Value(&value.WAN.DHCPRoutes),
+			dhcpRoutePolicySelect(&value.WAN.DHCPRoutes),
 		).title("DHCP options").hide(func() bool { return !value.WAN.DHCP }),
 		newPage(
 			huh.NewInput().Key("vlan-interface").Title("VLAN interface name").
@@ -658,4 +651,15 @@ func validateSourcePrefixes(value string) error {
 	}
 
 	return validatePrefixes(value)
+}
+
+func dhcpRoutePolicySelect(selectedPolicy *config.RoutePolicy) *huh.Select[config.RoutePolicy] {
+	return huh.NewSelect[config.RoutePolicy]().Key("dhcp-routes").Title("Which routes should we accept from your provider?").
+		Description("These tell the router where to send traffic. The right choice depends on your provider and setup.").
+		Options(
+			huh.NewOption("Routes to specific networks only (recommended)", config.RoutesNoDefault),
+			huh.NewOption("Also accept a route for all other destinations", config.RoutesAllowDefault),
+			huh.NewOption("Route only the NAT destinations through the provider's router", config.RoutesNATDestinations),
+			huh.NewOption("Do not configure automatically (already set up separately)", config.RoutesNone),
+		).Value(selectedPolicy)
 }
