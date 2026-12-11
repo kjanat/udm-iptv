@@ -16,6 +16,7 @@ const packageDebconfStub = `db_get() {
 		*) return 1 ;;
 	esac
 }
+db_unregister() { printf 'unregister %s\n' "$1" >> "$TEST_CALLS"; }
 db_stop() { :; }
 db_version() { :; }
 db_capb() { :; }
@@ -29,6 +30,33 @@ if [ "$1 $2" = "configure get" ] && [ "$TEST_STATE" = fresh ]; then
 	exit 3
 fi
 `
+
+const packageLegacyDebconfPurge = `unregister udm-iptv/wan-port
+unregister udm-iptv/profile-note
+unregister udm-iptv/wan-interface
+unregister udm-iptv/wan-vlan-separate
+unregister udm-iptv/wan-vlan
+unregister udm-iptv/wan-vlan-interface
+unregister udm-iptv/wan-vlan-mac
+unregister udm-iptv/wan-ranges
+unregister udm-iptv/wan-ranges-gw-dest
+unregister udm-iptv/wan-dhcp
+unregister udm-iptv/wan-dhcp-options
+unregister udm-iptv/wan-static-ip
+unregister udm-iptv/lan-interfaces
+unregister udm-iptv/igmpproxy-program
+unregister udm-iptv/igmpproxy-quickleave
+unregister udm-iptv/igmpproxy-debug
+unregister udm-iptv/igmpproxy-igmp-version
+`
+
+func TestPackagePostinstallPurgesLegacyDebconfQuestionsAndKeepsProfile(t *testing.T) {
+	t.Parallel()
+	calls := runPackageScript(t, "postinstall", "legacy", "kpn")
+	if !strings.HasPrefix(calls, packageLegacyDebconfPurge) || strings.Contains(calls, "unregister udm-iptv/profile\n") {
+		t.Fatalf("calls = %q", calls)
+	}
+}
 
 func runPackageScript(t *testing.T, scriptName, state, profile string) string {
 	t.Helper()
@@ -79,7 +107,8 @@ func TestPackagePreservesTelemetryDefaultsAndChoices(t *testing.T) {
 		{"fresh", "custom", "configure get\n"},
 	} {
 		t.Run(test.state+test.profile, func(t *testing.T) {
-			if calls := runPackageScript(t, "postinstall", test.state, test.profile); calls != test.want {
+			calls, purged := strings.CutPrefix(runPackageScript(t, "postinstall", test.state, test.profile), packageLegacyDebconfPurge)
+			if !purged || calls != test.want {
 				t.Fatalf("calls = %q; want %q", calls, test.want)
 			}
 		})
