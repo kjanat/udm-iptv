@@ -64,6 +64,8 @@ var (
 	errChecksumEntryMissing = errors.New("SHA256SUMS has no entry")
 	errChecksumMismatch     = errors.New("downloaded binary does not match SHA256SUMS")
 	errDowngrade            = errors.New("downgrade refused")
+
+	errMajorVersionChangeNeedsConfirmation = errors.New("major version change needs confirmation")
 )
 
 // UpgradeOptions selects the release to install and how to authenticate GitHub.
@@ -93,11 +95,24 @@ func (application *Upgrader) Upgrade(ctx context.Context, options UpgradeOptions
 	if !plan.proceed {
 		return nil
 	}
-	if err := proxycheck.Check(ctx); err != nil {
+	confirmed, err := application.majorVersionChangeConfirmed(ctx, candidate.version, plan)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return writef(application.Out, "Upgrade cancelled. udm-iptv %s is still installed.\n", application.Version)
+	}
+
+	return application.applyPlannedRelease(ctx, candidate, plan, options.Force)
+}
+
+func (application *Upgrader) applyPlannedRelease(ctx context.Context, candidate upgradeCandidate, plan upgradePlan, force bool) error {
+	err := proxycheck.Check(ctx)
+	if err != nil {
 		return fmt.Errorf("check multicast proxy before upgrade: %w", err)
 	}
 	if plan.viaPackage {
-		err = application.applyPackageRelease(ctx, candidate, options.Force)
+		err = application.applyPackageRelease(ctx, candidate, force)
 	} else {
 		err = application.applyStandaloneRelease(ctx, candidate)
 	}
@@ -106,6 +121,21 @@ func (application *Upgrader) Upgrade(ctx context.Context, options UpgradeOptions
 	}
 
 	return writef(application.Out, "Upgraded udm-iptv to %s.\n", candidate.version)
+}
+
+func (application *Upgrader) majorVersionChangeConfirmed(ctx context.Context, candidateVersion string, plan upgradePlan) (bool, error) {
+	if !plan.confirmMajorVersionChange {
+		return true, nil
+	}
+	if application.ConfirmMajorVersionChange == nil {
+		return false, fmt.Errorf("%w: udm-iptv %s to %s. Run the upgrade in a terminal and answer the question, or pass --force", errMajorVersionChangeNeedsConfirmation, application.Version, candidateVersion)
+	}
+	confirmed, err := application.ConfirmMajorVersionChange(ctx, application.Version, candidateVersion)
+	if err != nil {
+		return false, fmt.Errorf("confirm the major version change: %w", err)
+	}
+
+	return confirmed, nil
 }
 
 func (application *Upgrader) preview(ctx context.Context, options UpgradeOptions) error {
@@ -136,6 +166,11 @@ func (application *Upgrader) describe(candidate upgradeCandidate, plan upgradePl
 	assets, err := candidateAssets(candidate, plan.viaPackage)
 	if err != nil {
 		return err
+	}
+	if plan.confirmMajorVersionChange {
+		if err := writef(application.Out, "udm-iptv %s to %s is a major version change. The upgrade asks for confirmation in a terminal, and --force confirms it elsewhere.\n", application.Version, candidate.version); err != nil {
+			return err
+		}
 	}
 	if plan.viaPackage {
 		return writef(application.Out, "Would download %s and install the package.\n", assets.name)
@@ -204,11 +239,18 @@ func olderThan(candidate, running string) bool {
 	return semver.IsValid(candidate) && semver.IsValid(running) && semver.Compare(candidate, running) < 0
 }
 
+func majorVersionIncrease(running, candidate string) bool {
+	candidate, running = "v"+candidate, "v"+running
+
+	return semver.IsValid(candidate) && semver.IsValid(running) && semver.Compare(semver.Major(candidate), semver.Major(running)) > 0
+}
+
 // upgradePlan is the decision an upgrade takes before touching anything.
 type upgradePlan struct {
-	proceed    bool
-	viaPackage bool
-	note       string
+	proceed                   bool
+	viaPackage                bool
+	confirmMajorVersionChange bool
+	note                      string
 }
 
 // planUpgrade compares the candidate with what runs and, on a dpkg-tracked
@@ -216,6 +258,16 @@ type upgradePlan struct {
 // dpkg's back leaves the record behind, and the package path repairs it
 // without being forced.
 func planUpgrade(running, candidate string, record installer.PackageRecord, force bool) (upgradePlan, error) {
+	plan, err := planInstallationPath(running, candidate, record, force)
+	if err != nil {
+		return upgradePlan{}, err
+	}
+	plan.confirmMajorVersionChange = plan.proceed && !force && majorVersionIncrease(running, candidate)
+
+	return plan, nil
+}
+
+func planInstallationPath(running, candidate string, record installer.PackageRecord, force bool) (upgradePlan, error) {
 	if !force && olderThan(candidate, running) {
 		return upgradePlan{}, fmt.Errorf("%w: udm-iptv %s is running, which is newer than %s; use --force to install it anyway", errDowngrade, running, candidate)
 	}
@@ -844,13 +896,17 @@ func verifyChecksum(binaryPath, checksumPath, assetName string) error {
 	return nil
 }
 
+// MajorVersionChangeConfirmation asks the user whether to install a release with a higher major version.
+type MajorVersionChangeConfirmation func(ctx context.Context, runningVersion, candidateVersion string) (bool, error)
+
 // Upgrader downloads verified releases and rolls back failed activation.
 type Upgrader struct {
-	Version, StateDir string
-	Out, Err          io.Writer
-	Restart           func(context.Context, bool) error
-	packages          packageCommands
-	fetch             assetFetcher
-	installed         func(string) bool
-	resolve           func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error)
+	Version, StateDir         string
+	Out, Err                  io.Writer
+	Restart                   func(context.Context, bool) error
+	ConfirmMajorVersionChange MajorVersionChangeConfirmation
+	packages                  packageCommands
+	fetch                     assetFetcher
+	installed                 func(string) bool
+	resolve                   func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error)
 }

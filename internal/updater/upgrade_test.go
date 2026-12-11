@@ -571,3 +571,214 @@ func TestDryRunDescribesThePlanWithoutInstalling(t *testing.T) {
 		t.Fatalf("release without the package asset: %v", err)
 	}
 }
+
+type majorVersionUpgradeOutcome struct {
+	output            string
+	installedPackage  string
+	confirmationCalls [][2]string
+}
+
+const runningVersionBeforeUpgrade = "5.4.0"
+
+var errTerminalClosed = errors.New("terminal closed")
+
+func runPackageUpgradeTo(t *testing.T, candidateVersion string, options UpgradeOptions, confirmation MajorVersionChangeConfirmation) (majorVersionUpgradeOutcome, error) {
+	t.Helper()
+	var out bytes.Buffer
+	outcome := majorVersionUpgradeOutcome{}
+	release := &github.RepositoryRelease{TagName: new("v" + candidateVersion), Assets: []*github.ReleaseAsset{
+		{Name: new(packageAssetName()), URL: new("https://api.github.com/repos/kjanat/udm-iptv/releases/assets/1")},
+		{Name: new("SHA256SUMS"), URL: new("https://api.github.com/repos/kjanat/udm-iptv/releases/assets/2")},
+	}}
+	upgrader := &Upgrader{
+		Version: runningVersionBeforeUpgrade, StateDir: "/data/udm-iptv", Out: &out, Err: io.Discard,
+		installed: func(string) bool { return true },
+		resolve: func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error) {
+			return upgradeCandidate{release: release, version: candidateVersion}, nil
+		},
+		packages: packageCommands{
+			record: func(context.Context) (installer.PackageRecord, error) {
+				return installer.PackageRecord{Status: "installed", Version: runningVersionBeforeUpgrade}, nil
+			},
+			install: func(_ context.Context, packagePath string, _ bool, _, _ io.Writer) error {
+				outcome.installedPackage = filepath.Base(packagePath)
+
+				return nil
+			},
+		},
+		fetch: func(_ context.Context, _ upgradeCandidate, directory, assetName, _, _ string, _ os.FileMode) (string, error) {
+			return filepath.Join(directory, assetName), nil
+		},
+	}
+	if confirmation != nil {
+		upgrader.ConfirmMajorVersionChange = func(ctx context.Context, running, candidate string) (bool, error) {
+			outcome.confirmationCalls = append(outcome.confirmationCalls, [2]string{running, candidate})
+
+			return confirmation(ctx, running, candidate)
+		}
+	}
+	err := upgrader.Upgrade(t.Context(), options)
+	outcome.output = out.String()
+
+	return outcome, err
+}
+
+func answerMajorVersionQuestion(answer bool) MajorVersionChangeConfirmation {
+	return func(context.Context, string, string) (bool, error) { return answer, nil }
+}
+
+func TestMajorVersionUpgradeInstallsAfterAnInteractiveYes(t *testing.T) {
+	t.Parallel()
+	outcome, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{}, answerMajorVersionQuestion(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outcome.confirmationCalls) != 1 || outcome.confirmationCalls[0] != [2]string{"5.4.0", "6.0.0"} {
+		t.Fatalf("confirmation calls = %v", outcome.confirmationCalls)
+	}
+	if outcome.installedPackage != packageAssetName() || !strings.Contains(outcome.output, "Upgraded udm-iptv to 6.0.0.") {
+		t.Fatalf("installed %q, output %q", outcome.installedPackage, outcome.output)
+	}
+}
+
+func TestMajorVersionUpgradeStopsAfterAnInteractiveNo(t *testing.T) {
+	t.Parallel()
+	outcome, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{}, answerMajorVersionQuestion(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outcome.confirmationCalls) != 1 || outcome.installedPackage != "" {
+		t.Fatalf("confirmation calls = %v, installed %q", outcome.confirmationCalls, outcome.installedPackage)
+	}
+	if outcome.output != "Upgrade cancelled. udm-iptv 5.4.0 is still installed.\n" {
+		t.Fatalf("output = %q", outcome.output)
+	}
+}
+
+func TestMajorVersionUpgradeIsRefusedOutsideATerminal(t *testing.T) {
+	t.Parallel()
+	outcome, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{}, nil)
+	if !errors.Is(err, errMajorVersionChangeNeedsConfirmation) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, expected := range []string{"5.4.0", "6.0.0", "--force"} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Fatalf("%v omits %s", err, expected)
+		}
+	}
+	if outcome.installedPackage != "" {
+		t.Fatalf("installed %q", outcome.installedPackage)
+	}
+}
+
+func TestForceConfirmsAMajorVersionUpgradeOutsideATerminal(t *testing.T) {
+	t.Parallel()
+	outcome, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{Force: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.installedPackage != packageAssetName() {
+		t.Fatalf("installed %q", outcome.installedPackage)
+	}
+	asked, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{Force: true}, answerMajorVersionQuestion(false))
+	if err != nil || len(asked.confirmationCalls) != 0 || asked.installedPackage != packageAssetName() {
+		t.Fatalf("forced upgrade in a terminal: err=%v calls=%v installed=%q", err, asked.confirmationCalls, asked.installedPackage)
+	}
+}
+
+func TestMinorVersionUpgradeAsksNothing(t *testing.T) {
+	t.Parallel()
+	for _, interactive := range []bool{true, false} {
+		var confirmation MajorVersionChangeConfirmation
+		if interactive {
+			confirmation = answerMajorVersionQuestion(false)
+		}
+		outcome, err := runPackageUpgradeTo(t, "5.5.0", UpgradeOptions{}, confirmation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(outcome.confirmationCalls) != 0 || outcome.installedPackage != packageAssetName() {
+			t.Fatalf("interactive=%t calls=%v installed=%q", interactive, outcome.confirmationCalls, outcome.installedPackage)
+		}
+	}
+}
+
+func TestMajorVersionUpgradeReturnsAFailedConfirmation(t *testing.T) {
+	t.Parallel()
+	outcome, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{}, func(context.Context, string, string) (bool, error) {
+		return true, errTerminalClosed
+	})
+	if !errors.Is(err, errTerminalClosed) || outcome.installedPackage != "" {
+		t.Fatalf("err=%v installed=%q", err, outcome.installedPackage)
+	}
+}
+
+func TestDryRunAnnouncesTheMajorVersionConfirmation(t *testing.T) {
+	t.Parallel()
+	announcement := "udm-iptv 5.4.0 to 6.0.0 is a major version change. The upgrade asks for confirmation in a terminal, and --force confirms it elsewhere.\n"
+	unforced, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{DryRun: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unforced.output, announcement) || unforced.installedPackage != "" {
+		t.Fatalf("output = %q, installed %q", unforced.output, unforced.installedPackage)
+	}
+	forced, err := runPackageUpgradeTo(t, "6.0.0", UpgradeOptions{DryRun: true, Force: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(forced.output, "major version change") {
+		t.Fatalf("forced dry run output = %q", forced.output)
+	}
+}
+
+func TestMajorVersionIncreaseComparesTheMajorNumber(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		running, candidate string
+		want               bool
+	}{
+		"next major":                     {"5.4.0", "6.0.0", true},
+		"preview of the next major":      {"5.4.0", "6.0.0-preview.1", true},
+		"preview to the next major":      {"5.0.0-preview.5", "6.0.0", true},
+		"two digit major":                {"9.1.0", "10.0.0", true},
+		"minor":                          {"5.4.0", "5.5.0", false},
+		"preview to its own release":     {"5.0.0-preview.5", "5.0.0", false},
+		"lower major":                    {"6.0.0", "5.4.0", false},
+		"development build":              {"dev", "6.0.0", false},
+		"release tag that has no number": {"5.4.0", "nightly", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := majorVersionIncrease(test.running, test.candidate); got != test.want {
+				t.Fatalf("majorVersionIncrease(%q, %q) = %t", test.running, test.candidate, got)
+			}
+		})
+	}
+}
+
+func TestPlanUpgradeMarksAMajorVersionChangeForBothInstallKinds(t *testing.T) {
+	t.Parallel()
+	packaged := installer.PackageRecord{Status: "installed", Version: "5.4.0"}
+	for name, test := range map[string]struct {
+		record installer.PackageRecord
+		force  bool
+		want   upgradePlan
+	}{
+		"standalone":        {installer.PackageRecord{}, false, upgradePlan{proceed: true, confirmMajorVersionChange: true}},
+		"standalone forced": {installer.PackageRecord{}, true, upgradePlan{proceed: true}},
+		"package":           {packaged, false, upgradePlan{proceed: true, viaPackage: true, confirmMajorVersionChange: true}},
+		"package forced":    {packaged, true, upgradePlan{proceed: true, viaPackage: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := planUpgrade("5.4.0", "6.0.0", test.record, test.force)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("plan = %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}

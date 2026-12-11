@@ -111,6 +111,17 @@ interface unchanged. Check `udm-iptv diagnose` and the configured WAN interface
 before retrying. The saved handover configuration is retained until installation
 passes its health check.
 
+## Major version upgrades
+
+From v5 on, `udm-iptv upgrade` asks before it installs a release with a higher major
+version. The question states both versions. Remote reporting stays off until you
+answer the reporting question in `udm-iptv configure`, and a saved answer carries over.
+
+The upgrade stops with an error when its input is something other than a terminal. Pass `--force` to confirm it
+there. `upgrade --dry-run` announces the question and installs nothing.
+
+The v4 `udm-iptv upgrade` is the v4 script, and it installs v5 with no question.
+
 ## Preview upgrades
 
 On `5.0.0-preview.5`, use `udm-iptv upgrade --prerelease`. Newer previews select that
