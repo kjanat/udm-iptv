@@ -26,6 +26,10 @@ ip link set eth8 up
 ip link set eth8-peer up
 ip address replace 192.0.2.1/24 dev br0
 
+# UniFi OS 6.0.17 enables systemd-networkd-wait-online, which waits 120 s for links that only real hardware brings online.
+mkdir -p /run/systemd/system
+ln -sf /dev/null /run/systemd/system/systemd-networkd-wait-online.service
+
 # A provider-side DHCP server on VLAN 4 behind eth8: one lease pool, an
 # RFC3442 route and no router option, the way KPN's IPTV network answers.
 if [ "${UDM_IPTV_TEST_DHCP:-0}" = 1 ]; then
