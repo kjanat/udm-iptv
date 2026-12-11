@@ -599,7 +599,19 @@ func telemetryConsent(settings *config.Telemetry) huh.Field {
 	return huh.NewConfirm().Key("telemetry").
 		Title("Help improve udm-iptv?").
 		Description("Share failures, metrics and your settings with the maintainer.").
-		Affirmative("Yes").Negative("No").Value(&settings.Enabled)
+		Affirmative("Yes").Negative("No").Accessor(recordedReportingAnswer{settings: settings})
+}
+
+type recordedReportingAnswer struct {
+	settings *config.Telemetry
+}
+
+func (answer recordedReportingAnswer) Get() bool {
+	return answer.settings.RemoteReportingConsented()
+}
+
+func (answer recordedReportingAnswer) Set(remoteReportingAccepted bool) {
+	*answer.settings = answer.settings.WithRecordedReportingAnswer(remoteReportingAccepted)
 }
 
 func clone(value config.Config) config.Config {

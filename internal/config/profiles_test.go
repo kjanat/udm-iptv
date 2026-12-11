@@ -23,7 +23,7 @@ func TestEmbeddedProfilesParse(t *testing.T) {
 	if kpn.Config.WAN.Interface != "" || kpn.Config.WAN.VLANInterface != "iptv" || kpn.Config.Proxy.Program != "improxy" {
 		t.Fatalf("base not applied: %#v", kpn.Config)
 	}
-	if !kpn.Config.Telemetry.Enabled {
+	if kpn.Config.Telemetry != defaultTelemetry() {
 		t.Fatal("base telemetry not applied")
 	}
 }
@@ -247,7 +247,7 @@ func TestApplyKeepsProviderDictatedWAN(t *testing.T) {
 	current := DefaultKPN()
 	current.WAN.Interface = "eth9"
 	current.LAN.Interfaces = []string{"br20"}
-	current.Telemetry.Enabled = false
+	current.Telemetry = current.Telemetry.WithRecordedReportingAnswer(false)
 	for profile, want := range map[string]string{"magentatv": "ppp0", "posttv": "eth9.35"} {
 		applied, err := DefaultCatalog().Apply(profile, current)
 		if err != nil {

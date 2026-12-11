@@ -97,7 +97,7 @@ func (r *Reporter) researchEnabled() bool {
 		r.deliveryIssue("presets", "read reporting settings: "+err.Error())
 		return false
 	}
-	return value.Telemetry.Enabled && value.Telemetry.Presets
+	return value.Telemetry.RemoteReportingConsented() && value.Telemetry.Presets
 }
 
 // ResearchEnabled checks the saved master switch before each observation.

@@ -160,7 +160,7 @@ func TestTelemetryInitializationFailureIsVisibleAndNonfatal(t *testing.T) {
 			var output bytes.Buffer
 			application := &Application{ConfigPath: filepath.Join(t.TempDir(), "config.json"), Err: &output}
 			value := configtest.Custom()
-			value.Telemetry = config.Telemetry{Enabled: true, Errors: true}
+			value.Telemetry = config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}
 			if err := config.Save(application.ConfigPath, value); err != nil {
 				t.Fatal(err)
 			}

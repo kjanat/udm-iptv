@@ -25,7 +25,7 @@ func (application *Application) reportSavedConfiguration(command *cobra.Command)
 		command.PrintErrln("Configuration telemetry unavailable:", err)
 		return
 	}
-	if !value.Telemetry.Enabled || !value.Telemetry.Presets {
+	if !value.Telemetry.RemoteReportingConsented() || !value.Telemetry.Presets {
 		return
 	}
 	reporter, err := telemetry.New(value.Telemetry, application.Version, application.ConfigPath, application.StateDir)

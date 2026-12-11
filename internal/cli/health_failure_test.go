@@ -50,7 +50,7 @@ func TestActivationFailureRetainsLocalAndReportedDiagnostics(t *testing.T) {
 			capture := captureTelemetry(t)
 			var local bytes.Buffer
 			application := &Application{ConfigPath: filepath.Join(t.TempDir(), "missing.json"), Err: &local}
-			err := runHealthFailureReport(t, config.Telemetry{Enabled: true, Errors: true}, func(ctx context.Context) error {
+			err := runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}, func(ctx context.Context) error {
 				return test.run(application, ctx)
 			})
 			if err == nil || !strings.Contains(err.Error(), "connect to systemd") {
@@ -74,7 +74,7 @@ func TestFreshInstallActivationFailureUsesSavedTelemetry(t *testing.T) {
 	var local bytes.Buffer
 	application := &Application{ConfigPath: filepath.Join(directory, "config.json"), StateDir: directory, Err: &local}
 	value := configtest.Custom()
-	value.Telemetry = config.Telemetry{Enabled: true, Errors: true}
+	value.Telemetry = config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}
 	plan := installer.Plan{ConfigPath: application.ConfigPath, Config: value}
 	backend := application.installBackend()
 	if err := backend.SaveConfig(t.Context(), plan); err != nil {
@@ -112,7 +112,7 @@ func TestHealthFailurePreservesSnapshotLeaseOptions(t *testing.T) {
 	report := diagnostics.RenderSnapshot(snapshot) + failureJournalMessage + "\n"
 	var local bytes.Buffer
 	application := &Application{Err: &local}
-	_ = runHealthFailureReport(t, config.Telemetry{Enabled: true, Errors: true}, func(ctx context.Context) error {
+	_ = runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}, func(ctx context.Context) error {
 		return errors.Join(errPrivateFailure, application.publishFailureDiagnostics(ctx, []byte(report)))
 	})
 	attachment := string(healthFailureAttachment(t, capture.output()))
@@ -131,7 +131,7 @@ func TestHealthFailureAttachmentMatchesLocalReport(t *testing.T) {
 	capture := captureTelemetry(t)
 	var local bytes.Buffer
 	application := &Application{ConfigPath: filepath.Join(t.TempDir(), "missing.json"), Err: &local}
-	err := runHealthFailureReport(t, config.Telemetry{Enabled: true, Errors: true}, func(ctx context.Context) error {
+	err := runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}, func(ctx context.Context) error {
 		return application.reportHealthFailure(ctx, errPrivateFailure)
 	})
 	if !errors.Is(err, errPrivateFailure) {
@@ -150,7 +150,7 @@ func TestHealthFailureLocalWriteErrorDoesNotStarveAttachment(t *testing.T) {
 	installFailureJournal(t)
 	capture := captureTelemetry(t)
 	application := &Application{ConfigPath: filepath.Join(t.TempDir(), "missing.json"), Err: healthFailureOutput{}}
-	err := runHealthFailureReport(t, config.Telemetry{Enabled: true, Errors: true}, func(ctx context.Context) error {
+	err := runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}, func(ctx context.Context) error {
 		return application.reportHealthFailure(ctx, errPrivateFailure)
 	})
 	if !errors.Is(err, errPrivateFailure) || !errors.Is(err, errHealthFailureOutput) {
@@ -166,7 +166,7 @@ func TestHealthFailureRespectsDisabledErrorReporting(t *testing.T) {
 	capture := captureTelemetry(t)
 	var local bytes.Buffer
 	application := &Application{ConfigPath: filepath.Join(t.TempDir(), "missing.json"), Err: &local}
-	_ = runHealthFailureReport(t, config.Telemetry{Enabled: true, Errors: false}, func(ctx context.Context) error {
+	_ = runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: false}, func(ctx context.Context) error {
 		return application.reportHealthFailure(ctx, errPrivateFailure)
 	})
 	if !strings.Contains(local.String(), failureJournalMessage) || capture.output() != "" {
@@ -180,7 +180,7 @@ func TestHealthFailureCollectionErrorKeepsPartialReport(t *testing.T) {
 	t.Setenv("PATH", directory)
 	var local bytes.Buffer
 	application := &Application{ConfigPath: filepath.Join(directory, "missing.json"), Err: &local}
-	err := runHealthFailureReport(t, config.Telemetry{Enabled: true, Errors: true}, func(ctx context.Context) error {
+	err := runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}, func(ctx context.Context) error {
 		return application.reportHealthFailure(ctx, errPrivateFailure)
 	})
 	if !errors.Is(err, errPrivateFailure) || !strings.Contains(err.Error(), "collect failure journal") {

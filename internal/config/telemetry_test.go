@@ -10,10 +10,10 @@ import (
 
 func TestTelemetryDefaultsAndExistingChoice(t *testing.T) {
 	value := withPorts(Default())
-	if !value.Telemetry.Enabled {
-		t.Fatal("new configuration must enable telemetry")
+	if value.Telemetry.Enabled || value.Telemetry.RemoteReportingConsented() || value.Telemetry.Consent != TelemetryConsentUnanswered {
+		t.Fatal("new configuration must leave remote reporting off and unanswered")
 	}
-	value.Telemetry.Enabled = false
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(false)
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := Save(path, value); err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestOmittedTelemetryUsesDefaults(t *testing.T) {
 	}
 }
 
-func TestMigratedConfigurationKeepsDefaultTelemetry(t *testing.T) {
+func TestMigratedConfigurationLeavesRemoteReportingOff(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.conf")
 	// The packaging always wrote IPTV_WAN_RANGES, and igmpproxy needs a source
 	// prefix, so a realistic legacy file carries one.
@@ -75,7 +75,46 @@ func TestMigratedConfigurationKeepsDefaultTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !value.Telemetry.Enabled {
-		t.Fatal("migration disabled telemetry")
+	if value.Telemetry.Enabled || value.Telemetry.RemoteReportingConsented() || value.Telemetry.Consent != TelemetryConsentUnanswered {
+		t.Fatal("migration enabled remote reporting")
+	}
+}
+
+const savedConfigurationPrefix = `{"profile":"custom","wan":{"interface":"eth8","vlan":0,"vlanInterface":"iptv"},"lan":{"interfaces":["br0"]},"proxy":{"program":"improxy","igmpVersion":3},"telemetry":`
+
+func TestSavedTelemetryWithoutConsentRecordLoadsAsOff(t *testing.T) {
+	t.Parallel()
+	value, err := decodeConfig([]byte(savedConfigurationPrefix + `{"presets":true,"networkIdentity":true,"enabled":true,"errors":true,"logs":true,"metrics":true,"tracing":true,"traceRate":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.Telemetry.Enabled || value.Telemetry.RemoteReportingConsented() {
+		t.Fatalf("saved defaults without a consent record enabled reporting: %+v", value.Telemetry)
+	}
+	declined, err := decodeConfig([]byte(savedConfigurationPrefix + `{"consent":"declined","enabled":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declined.Telemetry.Enabled || declined.Telemetry.RemoteReportingConsented() {
+		t.Fatalf("declined consent enabled reporting: %+v", declined.Telemetry)
+	}
+}
+
+func TestRecordedReportingAnswerSurvivesSaveAndLoad(t *testing.T) {
+	t.Parallel()
+	for _, accepted := range []bool{true, false} {
+		value := withPorts(Default())
+		value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(accepted)
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := Save(path, value); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Telemetry != value.Telemetry || loaded.Telemetry.RemoteReportingConsented() != accepted {
+			t.Fatalf("answer %t loaded as %+v", accepted, loaded.Telemetry)
+		}
 	}
 }

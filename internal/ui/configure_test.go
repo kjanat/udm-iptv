@@ -67,7 +67,7 @@ type profileSwitchResult struct {
 func twoProfileCatalog(t *testing.T) (config.Config, config.Config, config.Catalog) {
 	t.Helper()
 	value := configtest.KPN()
-	value.Telemetry.Enabled = true
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
 	selected, err := config.FromProfile("tweak", value)
 	if err != nil {
 		t.Fatalf("FromProfile(tweak): %v", err)
@@ -621,9 +621,7 @@ func TestVLANFieldAcceptsDigitsOnly(t *testing.T) {
 func TestConfigureFreshAsksBeforeItLooksUp(t *testing.T) {
 	t.Parallel()
 	value := configtest.Custom()
-	if !value.Telemetry.Enabled || !value.Telemetry.NetworkIdentity {
-		t.Fatal("defaults no longer enable reporting, so this asserts nothing")
-	}
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
 	var order []string
 	var answered config.Telemetry
 	lookups := 0
@@ -732,5 +730,22 @@ func TestFieldKeysCoverTheForm(t *testing.T) {
 		if !slices.Contains(keys, want) {
 			t.Errorf("FieldKeys lacks %q: %q", want, keys)
 		}
+	}
+}
+
+func TestReportingQuestionAnswerRecordsConsent(t *testing.T) {
+	t.Parallel()
+	settings := configtest.Custom().Telemetry
+	answer := recordedReportingAnswer{settings: &settings}
+	if answer.Get() {
+		t.Fatal("unanswered reporting question starts on yes")
+	}
+	answer.Set(true)
+	if settings.Consent != config.TelemetryConsentGranted || !settings.RemoteReportingConsented() || !answer.Get() {
+		t.Fatalf("yes did not record consent: %+v", settings)
+	}
+	answer.Set(false)
+	if settings.Consent != config.TelemetryConsentDeclined || settings.RemoteReportingConsented() || answer.Get() {
+		t.Fatalf("no did not record the refusal: %+v", settings)
 	}
 }

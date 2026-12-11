@@ -99,7 +99,7 @@ func (r *Reporter) networkEnabled() bool {
 		r.deliveryIssue("network", "read reporting settings: "+err.Error())
 		return false
 	}
-	return value.Telemetry.Enabled && value.Telemetry.NetworkIdentity
+	return value.Telemetry.RemoteReportingConsented() && value.Telemetry.NetworkIdentity
 }
 
 // NetworkLookup returns the lookup the application runs when asked. The WAN

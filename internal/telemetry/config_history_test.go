@@ -230,7 +230,7 @@ func TestResearchSeparateProcessAndLiveRevocation(t *testing.T) {
 		t.Fatal("identity changed between processes")
 	}
 	r.configPath = filepath.Join(r.stateDir, "config.json")
-	value.Telemetry.Enabled = false
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(false)
 	if err := config.Save(r.configPath, value); err != nil {
 		t.Fatal(err)
 	}

@@ -79,7 +79,7 @@ func (r *Reporter) logsEnabled() bool {
 		return true
 	}
 	value, err := config.Load(r.configPath)
-	return err == nil && value.Telemetry.Enabled && value.Telemetry.Logs
+	return err == nil && value.Telemetry.RemoteReportingConsented() && value.Telemetry.Logs
 }
 
 func (r *Reporter) outputAttachments() []*sentry.Attachment {

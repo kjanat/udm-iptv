@@ -51,7 +51,8 @@ func newTestReporter(settings config.Telemetry, transport sentry.Transport) (*Re
 
 func testSettings() config.Telemetry {
 	settings := configtest.Custom().Telemetry
-	settings.Enabled, settings.TraceRate = true, 1
+	settings = settings.WithRecordedReportingAnswer(true)
+	settings.TraceRate = 1
 
 	return settings
 }
@@ -499,10 +500,10 @@ func TestProductSwitches(t *testing.T) {
 		name     string
 		settings config.Telemetry
 	}{
-		{"errors", config.Telemetry{Enabled: true, TraceRate: 1, Errors: true}},
-		{"logs", config.Telemetry{Enabled: true, TraceRate: 1, Logs: true}},
-		{"metrics", config.Telemetry{Enabled: true, TraceRate: 1, Metrics: true}},
-		{"tracing", config.Telemetry{Enabled: true, TraceRate: 1, Tracing: true}},
+		{"errors", config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, TraceRate: 1, Errors: true}},
+		{"logs", config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, TraceRate: 1, Logs: true}},
+		{"metrics", config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, TraceRate: 1, Metrics: true}},
+		{"tracing", config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, TraceRate: 1, Tracing: true}},
 	} {
 		t.Run(test.name, func(t *testing.T) { assertOnlyProduct(t, test.settings, test.name) })
 	}
@@ -528,7 +529,7 @@ func TestPersistentLimitsAndRevokedConsent(t *testing.T) {
 	r, _ := newRecordingReporter(t, value.Telemetry)
 	defer r.Close()
 	r.configPath = path
-	value.Telemetry.Enabled = false
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(false)
 	if err := config.Save(path, value); err != nil {
 		t.Fatal(err)
 	}
@@ -825,7 +826,21 @@ func TestLineWriterKeepsOutputForFailure(t *testing.T) {
 	if got := string(failureOutput(t, r, transport)); got != "joined 239.1.1.1 on eth8.4\npartial line\n" {
 		t.Fatalf("failure output = %q", got)
 	}
-	off, _ := newRecordingReporter(t, config.Telemetry{Enabled: true, Errors: true, TraceRate: 1})
+	off, _ := newRecordingReporter(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true, TraceRate: 1})
 	defer off.Close()
 	assertEqual(t, "writer without logs", off.LineWriter(context.Background(), "proxy") == io.Discard, true)
+}
+
+func TestReporterWithoutRecordedConsentStaysOffline(t *testing.T) {
+	for _, settings := range []config.Telemetry{
+		configtest.Custom().Telemetry,
+		{Enabled: true, Errors: true, Logs: true, Metrics: true, Tracing: true, Presets: true, NetworkIdentity: true, TraceRate: 1},
+		{Consent: config.TelemetryConsentDeclined, Enabled: true, Errors: true, TraceRate: 1},
+	} {
+		transport := &recordingTransport{}
+		r, err := newReporter(settings, "test", transport, "https://public@example.invalid/2")
+		if err != nil || r.client != nil || transport.configured {
+			t.Fatalf("reporter without recorded consent initialized Sentry: %+v, %v", settings, err)
+		}
+	}
 }

@@ -218,6 +218,7 @@ func TestReportRunUsesSavedConfigWhenInstallHadNoMonitor(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "config.json")
 	value := configtest.Custom()
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
 	value.Telemetry.Logs = true
 	if err := config.Save(path, value); err != nil {
 		t.Fatal(err)
@@ -264,7 +265,7 @@ func runCommandInvocationCase(t *testing.T, testCase commandInvocationCase) {
 	path := filepath.Join(directory, "config.json")
 	if testCase.saveConfig {
 		value := configtest.Custom()
-		value.Telemetry.Enabled = testCase.telemetryEnabled
+		value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(testCase.telemetryEnabled)
 		value.Telemetry.Logs = true
 		if err := config.Save(path, value); err != nil {
 			t.Fatal(err)
