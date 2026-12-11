@@ -82,8 +82,7 @@
         "init7.net"
       ],
       "asns": [
-        "AS13030",
-        "AS16221"
+        "AS13030"
       ]
     },
     "kpn": {
@@ -199,6 +198,12 @@
       ],
       "profiles": [
         "telialt"
+      ],
+      "ptrSuffixes": [
+        "zebra.lt"
+      ],
+      "asns": [
+        "AS8764"
       ]
     },
     "tweak": {
