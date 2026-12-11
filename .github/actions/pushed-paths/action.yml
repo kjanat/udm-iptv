@@ -28,7 +28,11 @@ runs:
         if [[ -n "${BEFORE}" && "${BEFORE}" != 0000000000000000000000000000000000000000 ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
           changed=$(git diff --name-only "${BEFORE}" "${AFTER}")
           printf 'Changed files:\n%s\n' "${changed}"
-          if ! grep -Eq -- "${PATTERN}" <<< "${changed}"; then
+          if grep -Eq -- "${PATTERN}" <<< "${changed}"; then
+            matched=true
+          else
+            status=$?
+            [[ "${status}" -eq 1 ]] || exit "${status}"
             matched=false
           fi
         fi
