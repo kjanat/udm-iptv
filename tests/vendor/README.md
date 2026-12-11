@@ -6,7 +6,7 @@ Captured responses from Ubiquiti's two firmware APIs. [`refresh.sh`] fetches the
 UBIC_AUTH='<the UBIC_AUTH cookie>' ./refresh.sh
 ```
 
-Every response is reshaped by [`shape.jq`], formatted by dprint, and written only if it passes its soundness check. [`describe.jq`] renders the line each one logs, [`lookup.jq`] turns a slug back into an id.
+Every response is reshaped by [`shape.jq`], formatted by kprint, and written only if it passes its soundness check. [`describe.jq`] renders the line each one logs, [`lookup.jq`] turns a slug back into an id.
 
 ## `fw-catalog.json`
 

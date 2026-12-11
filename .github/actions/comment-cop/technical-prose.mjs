@@ -4,9 +4,12 @@ import { findMatches, reasonsFrom } from './matchers.mjs';
 
 /** @typedef {import('./matchers.mjs').Rule} Rule */
 
-const NOUN = '(?:artifacts?|actions?|pins?|versions?|dependenc(?:y|ies)|packages?|images?|names?|aliases|releases?|workflows?|toolchains?|tools?|configurations?|configs?|runtime|states?|updates?|settings?|polic(?:y|ies)|mechanisms?|management|processing|handling|operations?|integrations?|components?|systems?|resources?|services?|behaviors?|support|implementations?|validation)';
-const MAINTENANCE_VERB = '(?:align(?:s|ed|ing)?|refresh(?:es|ed|ing)?|sync(?:s|ed|ing)?|synchroniz(?:e|es|ed|ing)|harmoniz(?:e|es|ed|ing)|moderniz(?:e|es|ed|ing)|tid(?:y|ies|ied|ying)|adjust(?:s|ed|ing)?|improv(?:e|es|ed|ing)|enhanc(?:e|es|ed|ing))';
-const MAINTENANCE_OBJECT = '(?:toolchains?|tools?|tooling|dependenc(?:y|ies)|packages?|plugins?|configurations?|configs?|settings?|workflows?|environments?|handling|behavior)';
+const NOUN =
+	'(?:artifacts?|actions?|pins?|versions?|dependenc(?:y|ies)|packages?|images?|names?|aliases|releases?|workflows?|toolchains?|tools?|configurations?|configs?|runtime|states?|updates?|settings?|polic(?:y|ies)|mechanisms?|management|processing|handling|operations?|integrations?|components?|systems?|resources?|services?|behaviors?|support|implementations?|validation)';
+const MAINTENANCE_VERB =
+	'(?:align(?:s|ed|ing)?|refresh(?:es|ed|ing)?|sync(?:s|ed|ing)?|synchroniz(?:e|es|ed|ing)|harmoniz(?:e|es|ed|ing)|moderniz(?:e|es|ed|ing)|tid(?:y|ies|ied|ying)|adjust(?:s|ed|ing)?|improv(?:e|es|ed|ing)|enhanc(?:e|es|ed|ing))';
+const MAINTENANCE_OBJECT =
+	'(?:toolchains?|tools?|tooling|dependenc(?:y|ies)|packages?|plugins?|configurations?|configs?|settings?|workflows?|environments?|handling|behavior)';
 
 /** @type {Rule[]} */
 export const technicalRules = [
@@ -43,7 +46,8 @@ export const technicalRules = [
 	{
 		id: 'stock-wording',
 		label: 'stock technical wording',
-		pattern: /\b(?:sequenc\w*|retain\w*|suppor\w*|pin(?:s|ned|ning)?|remain\w*|record\w*|cannot|never|named|keep|legacy|distinct\w*|avoid\w*|evidence|independently|does[\s._-]+not)\b/i,
+		pattern:
+			/\b(?:sequenc\w*|retain\w*|suppor\w*|pin(?:s|ned|ning)?|remain\w*|record\w*|cannot|never|named|keep|legacy|distinct\w*|avoid\w*|evidence|independently|does[\s._-]+not)\b/i,
 		guidance: 'Describe the specific operation or constraint behind the highlighted wording.',
 	},
 ];
@@ -51,7 +55,9 @@ export const technicalRules = [
 export const technicalGuidance = new Map(technicalRules.map(rule => [rule.label, rule.guidance]));
 
 /** @param {string} text */
-export const stockReasons = text => reasonsFrom(findMatches(text, technicalRules.filter(rule => rule.id === 'stock-wording')));
+export const stockReasons = text =>
+	reasonsFrom(findMatches(text, technicalRules.filter(rule => rule.id === 'stock-wording')));
 
 /** @param {string} text */
-export const technicalReasons = text => reasonsFrom(findMatches(text, technicalRules.filter(rule => rule.id !== 'stock-wording')));
+export const technicalReasons = text =>
+	reasonsFrom(findMatches(text, technicalRules.filter(rule => rule.id !== 'stock-wording')));

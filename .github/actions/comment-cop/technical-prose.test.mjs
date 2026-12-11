@@ -6,11 +6,44 @@ import { stockReasons, technicalReasons } from './technical-prose.mjs';
 
 test('flags every requested word and inflection in both cases', () => {
 	for (const word of [
-		'sequence', 'sequences', 'sequencing', 'retain', 'retains', 'retained', 'retaining',
-		'support', 'supports', 'supported', 'supporting', 'pin', 'pins', 'pinned', 'pinning',
-		'remain', 'remains', 'remaining', 'record', 'records', 'recorded', 'recording',
-		'cannot', 'never', 'named', 'Keep', 'legacy', 'distinct', 'distinctly', 'avoids',
-		'avoid', 'avoiding', 'evidence', 'independently', 'does not', 'does\nnot', 'does.not', 'Retain',
+		'sequence',
+		'sequences',
+		'sequencing',
+		'retain',
+		'retains',
+		'retained',
+		'retaining',
+		'support',
+		'supports',
+		'supported',
+		'supporting',
+		'pin',
+		'pins',
+		'pinned',
+		'pinning',
+		'remain',
+		'remains',
+		'remaining',
+		'record',
+		'records',
+		'recorded',
+		'recording',
+		'cannot',
+		'never',
+		'named',
+		'Keep',
+		'legacy',
+		'distinct',
+		'distinctly',
+		'avoids',
+		'avoid',
+		'avoiding',
+		'evidence',
+		'independently',
+		'does not',
+		'does\nnot',
+		'does.not',
+		'Retain',
 	]) {
 		assert.deepEqual(stockReasons('The description says ' + word + '.'), ['stock technical wording'], word);
 		assert.deepEqual(stockReasons(word.toUpperCase()), ['stock technical wording'], word);
@@ -72,10 +105,14 @@ test('flags runtime descriptions that contain temporal qualifiers', () => {
 });
 
 test('identifies all discussed defects in the original merge body', () => {
-	const message = 'Merge master into go\n\nRetain the Go build and release workflows with the current artifact\naction pins. Master carries the same artifact version updates.';
+	const message =
+		'Merge master into go\n\nRetain the Go build and release workflows with the current artifact\naction pins. Master carries the same artifact version updates.';
 	const [finding] = commitFindings('commit 30e0011', message);
 	assert.deepEqual(finding.reasons, ['opaque technical noun chain', 'temporal vagueness', 'stock technical wording']);
-	assert.deepEqual(finding.matches.filter(m => m.ruleId === 'technical-noun-chain').map(m => m.text), ['artifact\naction pins', 'artifact version updates']);
+	assert.deepEqual(finding.matches.filter(m => m.ruleId === 'technical-noun-chain').map(m => m.text), [
+		'artifact\naction pins',
+		'artifact version updates',
+	]);
 	assert.deepEqual(commitFindings('merge', 'Merge master into go'), []);
 });
 
@@ -103,7 +140,10 @@ test('versions, SHAs, paths and nearby references supply zero exemptions', () =>
 	]) {
 		assert.equal(technicalReasons(text).includes('temporal vagueness'), true, text);
 	}
-	assert.equal(technicalReasons('Retain artifact action pins from 123abcd.').includes('opaque technical noun chain'), true);
+	assert.equal(
+		technicalReasons('Retain artifact action pins from 123abcd.').includes('opaque technical noun chain'),
+		true,
+	);
 });
 
 test('flags naming assertions with every applicable rule', () => {
@@ -128,7 +168,10 @@ test('flags vague maintenance independently of subject length', () => {
 		assert.equal(commitFindings('commit', message)[0].reasons.includes('vague maintenance claim'), true, message);
 	}
 	const text = 'build: align toolchains and refresh Nix dependencies';
-	assert.deepEqual(wordingMatches(text).filter(m => m.ruleId === 'maintenance-claim').map(m => m.text), ['align toolchains', 'refresh Nix dependencies']);
+	assert.deepEqual(wordingMatches(text).filter(m => m.ruleId === 'maintenance-claim').map(m => m.text), [
+		'align toolchains',
+		'refresh Nix dependencies',
+	]);
 	assert.deepEqual(commitFindings('commit', 'Use Go 1.27.3 in CI'), []);
 	assert.equal(technicalReasons('Align toolchains to Go 1.27.3.').includes('vague maintenance claim'), true);
 });

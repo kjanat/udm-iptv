@@ -88,15 +88,13 @@ def main():
         "packet_limit": args.packet_limit,
         "filter": args.filter,
     }
-    command = "sh -s -- " + shlex.join(
-        [
-            str(args.duration),
-            str(args.snaplen),
-            str(args.packet_limit),
-            args.filter,
-            *args.interfaces,
-        ]
-    )
+    command = "sh -s -- " + shlex.join([
+        str(args.duration),
+        str(args.snaplen),
+        str(args.packet_limit),
+        args.filter,
+        *args.interfaces,
+    ])
     print(
         f"Capturing {', '.join(args.interfaces)} on {args.host}; output: {output}",
         flush=True,

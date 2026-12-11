@@ -177,11 +177,16 @@ test('rejects a body with no file headers and accepts an empty diff', () => {
 });
 
 test('gives groupsFromPatch the same patch that the files API reports', () => {
-	const patch = '@@ -0,0 +1,3 @@\n+\t// Parse the value here.\n+\t// Keep the original around.\n+\t// Return both values.';
-	const diff = `diff --git a/rule.go b/rule.go\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/rule.go\n${patch}\n`;
+	const patch =
+		'@@ -0,0 +1,3 @@\n+\t// Parse the value here.\n+\t// Keep the original around.\n+\t// Return both values.';
+	const diff =
+		`diff --git a/rule.go b/rule.go\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/rule.go\n${patch}\n`;
 	const [file] = filesFromDiff(diff);
 
 	assert.equal(file.kind, 'patched');
 	assert.equal(file.kind === 'patched' ? file.patch : undefined, patch);
-	assert.deepEqual(groupsFromPatch(file.path, patch).map(group => group.reasons), [['3 lines', 'stock technical wording']]);
+	assert.deepEqual(groupsFromPatch(file.path, patch).map(group => group.reasons), [[
+		'3 lines',
+		'stock technical wording',
+	]]);
 });

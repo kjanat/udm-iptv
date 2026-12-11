@@ -32,7 +32,7 @@ func captureTestPaths(t *testing.T) (string, string) {
 	return capturePath, errorLogPath
 }
 
-func startCaptureTestWorker(t *testing.T, script string, capturePath string) *exec.Cmd {
+func startCaptureTestWorker(t *testing.T, script, capturePath string) *exec.Cmd {
 	t.Helper()
 	worker := exec.CommandContext(context.WithoutCancel(t.Context()), "sh", "-c", script, "worker", capturePath)
 	if err := worker.Start(); err != nil {

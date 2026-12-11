@@ -33,31 +33,40 @@ const LANGS = [
 
 const CONTRAST_GUIDANCE =
 	'Check whether the comparison explains a real constraint. If it does, keep it; otherwise describe the chosen behavior directly.';
-const NON_EFFECT = '(?:un(?:changed|affected|altered|modified|touched|interrupted|disturbed|impacted)|intact|as[- ]is|the same)';
+const NON_EFFECT =
+	'(?:un(?:changed|affected|altered|modified|touched|interrupted|disturbed|impacted)|intact|as[- ]is|the same)';
 const EFFECT_VERB = '(?:affect|alter|change|touch|modify|interrupt|restart|disrupt|break|disturb|impact)';
-const CONTRAST = new RegExp([
-	',\\s+not\\s+\\S',
-	`\\b(?:remain(?:s|ed|ing)?|stay(?:s|ed|ing)?|is|are|was|were|be|been|being)\\s+(?:(?:otherwise|completely|entirely|fully|still)\\s+)?${NON_EFFECT}\\b`,
-	`\\b(?:leave|leaves|leaving|left|keep|keeps|keeping|kept)\\s+(?:[^.;!?\\n]{1,100}?\\s+)?(?:${NON_EFFECT}|alone)\\b`,
-	'\\bwithout\\s+(?:affecting|altering|changing|touching|modifying|interrupting|restarting|disrupting|breaking|disturbing|impacting)\\b',
-	'\\b(?:without|with no)\\s+(?:any\\s+)?(?:changes?|interruptions?|disruptions?|side[- ]effects?|impact)\\b',
-	`\\b(?:(?:does|do|did|will|would|can)\\s+not|doesn't|don't|didn't|won't|wouldn't|can't)\\s+${EFFECT_VERB}\\b`,
-	`\\bcontinu(?:e|es|ed|ing)\\s+(?:to\\s+(?:run|work|operate)\\s+)?(?:${NON_EFFECT}|normally|as before|as usual)\\b`,
-].join('|'), 'i');
-const VERIFICATION_DISCLAIMER = new RegExp([
-	'\\b(?:unverified|untested|unvalidated|unconfirmed)\\b',
-	"\\b(?:not|never|hasn't|haven't|wasn't|weren't|isn't|aren't)\\s+(?:(?:yet|been|independently|locally|fully|manually|actually|explicitly|directly|end[- ]to[- ]end)\\s+){0,4}(?:verified|tested|validated|confirmed|checked|proven|established)\\b",
-	"\\b(?:cannot|can't|could not|couldn't|unable to)\\s+(?:(?:be|independently|locally|fully|directly)\\s+){0,3}(?:confirm(?:ed)?|verif(?:y|ied)|validat(?:e|ed)|prov(?:e|en)|establish(?:ed)?)\\b",
-	'\\b(?:does not|doesn\'t|do not|don\'t)\\s+(?:prove|confirm|verify|establish)\\b',
-	'\\b(?:verification|validation|testing|tests?|checks?)\\s+(?:(?:is|are|was|were|has|have)\\s+)?(?:not\\s+(?:been\\s+)?(?:performed|run|done)|pending)\\b',
-].join('|'), 'i');
+const CONTRAST = new RegExp(
+	[
+		',\\s+not\\s+\\S',
+		`\\b(?:remain(?:s|ed|ing)?|stay(?:s|ed|ing)?|is|are|was|were|be|been|being)\\s+(?:(?:otherwise|completely|entirely|fully|still)\\s+)?${NON_EFFECT}\\b`,
+		`\\b(?:leave|leaves|leaving|left|keep|keeps|keeping|kept)\\s+(?:[^.;!?\\n]{1,100}?\\s+)?(?:${NON_EFFECT}|alone)\\b`,
+		'\\bwithout\\s+(?:affecting|altering|changing|touching|modifying|interrupting|restarting|disrupting|breaking|disturbing|impacting)\\b',
+		'\\b(?:without|with no)\\s+(?:any\\s+)?(?:changes?|interruptions?|disruptions?|side[- ]effects?|impact)\\b',
+		`\\b(?:(?:does|do|did|will|would|can)\\s+not|doesn't|don't|didn't|won't|wouldn't|can't)\\s+${EFFECT_VERB}\\b`,
+		`\\bcontinu(?:e|es|ed|ing)\\s+(?:to\\s+(?:run|work|operate)\\s+)?(?:${NON_EFFECT}|normally|as before|as usual)\\b`,
+	].join('|'),
+	'i',
+);
+const VERIFICATION_DISCLAIMER = new RegExp(
+	[
+		'\\b(?:unverified|untested|unvalidated|unconfirmed)\\b',
+		"\\b(?:not|never|hasn't|haven't|wasn't|weren't|isn't|aren't)\\s+(?:(?:yet|been|independently|locally|fully|manually|actually|explicitly|directly|end[- ]to[- ]end)\\s+){0,4}(?:verified|tested|validated|confirmed|checked|proven|established)\\b",
+		"\\b(?:cannot|can't|could not|couldn't|unable to)\\s+(?:(?:be|independently|locally|fully|directly)\\s+){0,3}(?:confirm(?:ed)?|verif(?:y|ied)|validat(?:e|ed)|prov(?:e|en)|establish(?:ed)?)\\b",
+		"\\b(?:does not|doesn't|do not|don't)\\s+(?:prove|confirm|verify|establish)\\b",
+		'\\b(?:verification|validation|testing|tests?|checks?)\\s+(?:(?:is|are|was|were|has|have)\\s+)?(?:not\\s+(?:been\\s+)?(?:performed|run|done)|pending)\\b',
+	].join('|'),
+	'i',
+);
 
 const DETERMINER = '(?:the|a|an|its|their|this|that|these|those|each|every|any)';
 const INNER_DETERMINER = '(?:the|a|an|its|their|this|these|those|each|every|any)';
-const AUXILIARY = '(?:is|are|was|were|be|been|being|has|have|had|will|can|could|should|would|may|might|must|do|does|did|not|and|or)';
+const AUXILIARY =
+	'(?:is|are|was|were|be|been|being|has|have|had|will|can|could|should|would|may|might|must|do|does|did|not|and|or)';
 const ING_ADJECTIVE =
 	'(?!(?:following|remaining|existing|missing|pending|underlying|corresponding|resulting|during|string|setting|thing|something|nothing|anything|everything|warning|morning|evening|building|meaning|beginning|ending|listing|according)\\b)';
-const OBJECT_OR_PREPOSITION = '(?:it|them|its|their|the|a|an|this|that|these|those|to|from|with|on|in|at|by|for|under|behind|over)';
+const OBJECT_OR_PREPOSITION =
+	'(?:it|them|its|their|the|a|an|this|that|these|those|to|from|with|on|in|at|by|for|under|behind|over)';
 const POST_MODIFIER = new RegExp(
 	`\\b${DETERMINER}\\s+\\w+\\s+${INNER_DETERMINER}\\s+\\w+\\s+\\w+(?:s|ed)\\b`
 		+ `|\\b${DETERMINER}\\s+\\w+\\s+that\\s+(?!\\w+s\\b)\\w+\\s+\\w+(?:s|ed)\\b`
@@ -76,7 +85,11 @@ const TELLS = [
 	['"X, not Y"', CONTRAST, CONTRAST_GUIDANCE],
 	['"X rather than Y"', /\brather than\b/i, CONTRAST_GUIDANCE],
 	['"X instead of Y"', /\b(?:instead of|as opposed to)\b/i, CONTRAST_GUIDANCE],
-	['"X, no longer Y"', /\b(?:no longer|in place of|and not)\b|(?<!\b(?:leaves?|left)\b(?:\s+\w+){0,8}\s)\balone\b/i, CONTRAST_GUIDANCE],
+	[
+		'"X, no longer Y"',
+		/\b(?:no longer|in place of|and not)\b|(?<!\b(?:leaves?|left)\b(?:\s+\w+){0,8}\s)\balone\b/i,
+		CONTRAST_GUIDANCE,
+	],
 	[
 		'narrated history',
 		/(?:^|[.;:]\s+)(?:before|previously|until now|so far),\s|\bused to\b/im,
@@ -228,7 +241,9 @@ const LONG_SUBJECT = `subject longer than ${SUBJECT_LIMIT} characters`;
 export function commitFindings(label, message) {
 	const matches = wordingMatches(message);
 	const subject = message.split('\n', 1)[0];
-	if (subject.length > SUBJECT_LIMIT) matches.unshift({ ruleId: 'subject-length', label: LONG_SUBJECT, text: subject, start: 0, end: subject.length });
+	if (subject.length > SUBJECT_LIMIT) {
+		matches.unshift({ ruleId: 'subject-length', label: LONG_SUBJECT, text: subject, start: 0, end: subject.length });
+	}
 	const reasons = reasonsFrom(matches);
 	return reasons.length === 0 ? [] : [{ kind: 'commit', label, text: message, reasons, matches }];
 }
@@ -242,7 +257,13 @@ function detailsFor(group, nextLine, sourceLines) {
 	}).join('\n');
 	const matches = wordingMatches(text, searchText);
 	if (group.lang !== 'md' && group.lines.length >= 3 && !isDocBlock(group, nextLine, sourceLines)) {
-		matches.unshift({ ruleId: 'comment-length', label: `${group.lines.length} lines`, text, start: 0, end: text.length });
+		matches.unshift({
+			ruleId: 'comment-length',
+			label: `${group.lines.length} lines`,
+			text,
+			start: 0,
+			end: text.length,
+		});
 	}
 	return { reasons: reasonsFrom(matches), matches };
 }
@@ -355,7 +376,9 @@ export function groupsFromPatch(path, patch, source) {
 				flush(content);
 				if (lang === 'go') {
 					const matches = goStringTexts(content).flatMap(literal => wordingMatches(literal.text).map(match => ({
-						...match, start: match.start + literal.offset, end: match.end + literal.offset,
+						...match,
+						start: match.start + literal.offset,
+						end: match.end + literal.offset,
 					})));
 					const reasons = reasonsFrom(matches);
 					if (reasons.length > 0) {
@@ -405,7 +428,8 @@ function guidanceFor(reason) {
 	if (reason === LONG_SUBJECT) {
 		return `Keep the first line of a commit message to ${SUBJECT_LIMIT} characters and put the rest in the body.`;
 	}
-	return technicalGuidance.get(reason) ?? TELLS.find(([name]) => name === reason)?.[2] ?? 'Review the flagged wording in context.';
+	return technicalGuidance.get(reason) ?? TELLS.find(([name]) => name === reason)?.[2]
+		?? 'Review the flagged wording in context.';
 }
 
 /** @param {WordingMatch[] | undefined} matches */
@@ -454,7 +478,9 @@ function proseQuote(finding) {
 export function proseBody(findings) {
 	const sections = findings.map(finding => {
 		const guidance = [...new Set(finding.reasons.map(guidanceFor))].join('\n');
-		return `${finding.label}, flagged for: ${finding.reasons.join(', ')}.\n\n${proseQuote(finding)}\n\n${guidance}${matchDetails(finding.matches)}`;
+		return `${finding.label}, flagged for: ${finding.reasons.join(', ')}.\n\n${proseQuote(finding)}\n\n${guidance}${
+			matchDetails(finding.matches)
+		}`;
 	});
 	return `${PROSE_MARKER}\nComment Cop found this wording in the commit messages or the description. `
 		+ `Reword the commits and push again; this review clears itself on the next run.\n\n${sections.join('\n\n')}`;
@@ -473,8 +499,12 @@ function retryAfterSeconds(error) {
 	const status = 'status' in error ? error.status : undefined;
 	if (status !== 403 && status !== 429) return undefined;
 	const response = 'response' in error ? error.response : undefined;
-	const headers = typeof response === 'object' && response !== null && 'headers' in response ? response.headers : undefined;
-	const header = typeof headers === 'object' && headers !== null && 'retry-after' in headers ? headers['retry-after'] : undefined;
+	const headers = typeof response === 'object' && response !== null && 'headers' in response
+		? response.headers
+		: undefined;
+	const header = typeof headers === 'object' && headers !== null && 'retry-after' in headers
+		? headers['retry-after']
+		: undefined;
 	const seconds = Number.parseInt(String(header), 10);
 	if (Number.isFinite(seconds) && seconds > 0) return seconds;
 	return SECONDARY_LIMIT.test(errorMessage(error)) ? DEFAULT_RETRY_SECONDS : undefined;
@@ -534,7 +564,12 @@ async function changedFiles({ github, core }, pull) {
 		try {
 			return filesFromDiff(await freeText(url)).map(file =>
 				file.kind === 'patched'
-					? { ...file, contentsUrl: `${pull.apiUrl}/repos/${pull.owner}/${pull.repo}/contents/${encodePath(file.path)}?ref=${pull.headSha}` }
+					? {
+						...file,
+						contentsUrl: `${pull.apiUrl}/repos/${pull.owner}/${pull.repo}/contents/${
+							encodePath(file.path)
+						}?ref=${pull.headSha}`,
+					}
 					: file
 			);
 		} catch (error) {
@@ -619,7 +654,15 @@ export default async function run({ github, context, core }, sleep = delay) {
 	const baseSha = requiredString(pullRequest.base.sha, 'pull request base SHA');
 	const headSha = requiredString(pullRequest.head.sha, 'pull request head SHA');
 	/** @type {Pull} */
-	const pull = { owner, repo, pullNumber, baseSha, headSha, public: context.payload.repository?.private === false, apiUrl: context.apiUrl };
+	const pull = {
+		owner,
+		repo,
+		pullNumber,
+		baseSha,
+		headSha,
+		public: context.payload.repository?.private === false,
+		apiUrl: context.apiUrl,
+	};
 	const { headRefOid, threads } = await copThreads(github, pull);
 	if (headRefOid !== headSha) {
 		core.info(`Comment Cop: skipped event head ${headSha}, pull request head is ${headRefOid}.`);
@@ -710,22 +753,28 @@ export default async function run({ github, context, core }, sleep = delay) {
 		batches.push(comments.slice(start, start + COMMENT_BATCH));
 	}
 	const body = prose.length > 0 ? proseBody(prose) : INLINE_BODY;
-	const current = prose.length > 0 && comments.length === 0 ? openProse.find(review => review.body === body) : undefined;
+	const current = prose.length > 0 && comments.length === 0
+		? openProse.find(review => review.body === body)
+		: undefined;
 	if (batches.length === 0 && prose.length > 0 && current === undefined) batches.push(undefined);
 	let posted = 0;
 	let firstSubmitted = batches.length === 0;
 	for (let index = 0; index < batches.length; index++) {
 		if (index > 0) await sleep(BATCH_PAUSE_MS);
 		const batch = batches[index];
-		const submitted = await submitReview({ github, core }, {
-			owner,
-			repo,
-			pull_number: pullNumber,
-			commit_id: headSha,
-			event: index === 0 && prose.length > 0 ? 'REQUEST_CHANGES' : 'COMMENT',
-			body: index === 0 ? body : `Comment Cop, part ${index + 1} of ${batches.length}.`,
-			...(batch === undefined ? {} : { comments: batch }),
-		}, sleep);
+		const submitted = await submitReview(
+			{ github, core },
+			{
+				owner,
+				repo,
+				pull_number: pullNumber,
+				commit_id: headSha,
+				event: index === 0 && prose.length > 0 ? 'REQUEST_CHANGES' : 'COMMENT',
+				body: index === 0 ? body : `Comment Cop, part ${index + 1} of ${batches.length}.`,
+				...(batch === undefined ? {} : { comments: batch }),
+			},
+			sleep,
+		);
 		if (!submitted) break;
 		if (index === 0) firstSubmitted = true;
 		posted += batch?.length ?? 0;
@@ -739,7 +788,9 @@ export default async function run({ github, context, core }, sleep = delay) {
 				repo,
 				pull_number: pullNumber,
 				review_id: review.id,
-				message: prose.length === 0 ? 'Comment Cop: the commit messages and the description are clean.' : 'Comment Cop: superseded.',
+				message: prose.length === 0
+					? 'Comment Cop: the commit messages and the description are clean.'
+					: 'Comment Cop: superseded.',
 			});
 		} catch (error) {
 			core.warning(`Could not dismiss Comment Cop review ${review.id}: ${errorMessage(error)}`);
@@ -750,7 +801,9 @@ export default async function run({ github, context, core }, sleep = delay) {
 	}
 
 	core.info(
-		`Comment Cop: ${posted} posted, ${comments.length - posted} left for the next run, ${resolved} stale threads resolved, ${groups.length} present, ${prose.length} in commit messages and the description.`,
+		`Comment Cop: ${posted} posted, ${
+			comments.length - posted
+		} left for the next run, ${resolved} stale threads resolved, ${groups.length} present, ${prose.length} in commit messages and the description.`,
 	);
 }
 
@@ -854,7 +907,9 @@ if (import.meta.main) {
 	const invalid = args.some(arg => arg.startsWith('-') && !['--json', '--rules', '--help', '-h'].includes(arg))
 		|| positional.length > 1 || (args.includes('--rules') && positional.length > 0);
 	if (invalid || args.includes('--help') || args.includes('-h')) {
-		console.log('usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go strings. Vendor paths, unsupported file types, Markdown code fences and Go struct tags are outside the source scan.\nCommit messages and PR descriptions are scanned in full.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.');
+		console.log(
+			'usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go strings. Vendor paths, unsupported file types, Markdown code fences and Go struct tags are outside the source scan.\nCommit messages and PR descriptions are scanned in full.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.',
+		);
 		process.exitCode = invalid ? 2 : 0;
 	} else if (args.includes('--rules')) {
 		console.log(JSON.stringify(ruleCatalog(), null, 2));

@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
 
-import run, { bodyFor, commitFindings, groupsFromPatch, keyFor, proseBody, proseFindings, wordingMatches } from './comment-cop.mjs';
+import run, {
+	bodyFor,
+	commitFindings,
+	groupsFromPatch,
+	keyFor,
+	proseBody,
+	proseFindings,
+	wordingMatches,
+} from './comment-cop.mjs';
 
 /** @typedef {Parameters<Parameters<typeof run>[0]['github']['rest']['pulls']['createReview']>[0]} ReviewParams */
 
@@ -89,13 +97,19 @@ test('uses the unchanged first line to recognize partial field documentation', (
 		' \tDefaults []*Value',
 	].join('\n');
 
-	assert.deepEqual(groupsFromPatch('metadata.go', patch, source).map(group => group.reasons), [['stock technical wording']]);
+	assert.deepEqual(groupsFromPatch('metadata.go', patch, source).map(group => group.reasons), [[
+		'stock technical wording',
+	]]);
 });
 
 test('scans a Go comment whose lines lie past the end of the source', () => {
-	const patch = '@@ -2,0 +10,4 @@\n+\t// Parse the value here.\n+\t// Keep the original around.\n+\t// Return both values.\n+\tparse(value)';
+	const patch =
+		'@@ -2,0 +10,4 @@\n+\t// Parse the value here.\n+\t// Keep the original around.\n+\t// Return both values.\n+\tparse(value)';
 
-	assert.deepEqual(groupsFromPatch('rule.go', patch, 'package rule\n').map(group => group.reasons), [['3 lines', 'stock technical wording']]);
+	assert.deepEqual(groupsFromPatch('rule.go', patch, 'package rule\n').map(group => group.reasons), [[
+		'3 lines',
+		'stock technical wording',
+	]]);
 });
 
 test('flags style tells at any length', () => {
@@ -188,12 +202,16 @@ test('flags comparisons without a marker phrase and narrated history', () => {
 });
 
 test('sees a tell that a wrapped line splits', () => {
-	const message = 'fix: restart on a lost lease\n\nA lost lease restarts the service instead\nof leaving an active unit with no address.';
+	const message =
+		'fix: restart on a lost lease\n\nA lost lease restarts the service instead\nof leaving an active unit with no address.';
 	assert.deepEqual(commitFindings('commit 1234567', message).map(finding => finding.reasons), [['"X instead of Y"']]);
-	assert.deepEqual(proseFindings('pull request description', 'Reads the record\nrather than the file.').map(f => f.reasons), [[
-		'"X rather than Y"',
-		'stock technical wording',
-	]]);
+	assert.deepEqual(
+		proseFindings('pull request description', 'Reads the record\nrather than the file.').map(f => f.reasons),
+		[[
+			'"X rather than Y"',
+			'stock technical wording',
+		]],
+	);
 });
 
 test('flags a commit subject over fifty characters', () => {
@@ -413,7 +431,14 @@ function reviewHarness(seenBodies = [], submitErrors = [], files = reviewFiles, 
 			repo: { owner: 'owner', repo: 'repo' },
 			serverUrl: 'https://github.com',
 			apiUrl: 'https://api.github.com',
-			payload: { pull_request: { number: 42, base: { sha: 'd'.repeat(40) }, head: { sha: 'a'.repeat(40) }, body: 'Plain description.' } },
+			payload: {
+				pull_request: {
+					number: 42,
+					base: { sha: 'd'.repeat(40) },
+					head: { sha: 'a'.repeat(40) },
+					body: 'Plain description.',
+				},
+			},
 		},
 		core: { warning, info, setFailed },
 	};
@@ -464,7 +489,9 @@ test('requests changes for commit messages and the description, fails the job, a
 		/^pull request description, flagged for: "X, not Y"\.\n\n<details>\n<summary>description<\/summary>\n\n> Describes the change, not the diff\.\n<\/details>\n\nCheck whether/m,
 	);
 	assert.doesNotMatch(review.body, /ccccccc/);
-	assert.deepEqual(h.setFailed.mock.calls[0].arguments, ['Comment Cop: 2 finding(s) in the commit messages or the description.']);
+	assert.deepEqual(h.setFailed.mock.calls[0].arguments, [
+		'Comment Cop: 2 finding(s) in the commit messages or the description.',
+	]);
 	assert.match(h.info.mock.calls[0].arguments[0], /2 in commit messages and the description/);
 
 	const existing = [{ id: 7, state: 'CHANGES_REQUESTED', body: review.body }];
@@ -521,7 +548,9 @@ test('waits for retry-after and posts the review once GitHub allows it', async (
 
 	assert.equal(h.createReview.mock.callCount(), 2);
 	assert.deepEqual(h.sleep.mock.calls[0].arguments, [30_000]);
-	assert.deepEqual(h.warning.mock.calls[0].arguments, ['GitHub asked Comment Cop to wait 30s before posting its review.']);
+	assert.deepEqual(h.warning.mock.calls[0].arguments, [
+		'GitHub asked Comment Cop to wait 30s before posting its review.',
+	]);
 	assert.equal(h.setFailed.mock.callCount(), 0);
 	assert.match(h.info.mock.calls[0].arguments[0], /3 posted/);
 });
@@ -548,7 +577,11 @@ test('posts inline comments in paced batches of twenty behind the verdict', asyn
 	await run(h.args, h.sleep);
 
 	const params = h.createReview.mock.calls.map(call => call.arguments[0]);
-	assert.deepEqual(params.map(p => [p.event, p.comments?.length]), [['REQUEST_CHANGES', 20], ['COMMENT', 20], ['COMMENT', 5]]);
+	assert.deepEqual(params.map(p => [p.event, p.comments?.length]), [
+		['REQUEST_CHANGES', 20],
+		['COMMENT', 20],
+		['COMMENT', 5],
+	]);
 	assert.match(params[0].body, /^<!-- actionlint-comment-cop:prose -->/);
 	assert.equal(params[1].body, 'Comment Cop, part 2 of 3.');
 	assert.equal(params[2].body, 'Comment Cop, part 3 of 3.');
@@ -595,7 +628,14 @@ test('submits comments across files and line ranges in one review', async () => 
 		event: 'COMMENT',
 		body: 'Please review the flagged wording in the inline comments.',
 		comments: [
-			{ path: 'docs/first.md', line: 2, side: 'RIGHT', body: bodyFor({ ...firstGroup, matches: wordingMatches(firstGroup.text) }), start_line: 1, start_side: 'RIGHT' },
+			{
+				path: 'docs/first.md',
+				line: 2,
+				side: 'RIGHT',
+				body: bodyFor({ ...firstGroup, matches: wordingMatches(firstGroup.text) }),
+				start_line: 1,
+				start_side: 'RIGHT',
+			},
 			{
 				path: 'docs/first.md',
 				line: 5,
@@ -668,7 +708,12 @@ test('fails the job on a refused review without retrying', async () => {
 const freeFiles = [
 	...reviewFiles,
 	{ filename: 'cmd/two words/main.go', status: 'added', contents_url: 'main', patch: '@@ -0,0 +1,1 @@\n+package main' },
-	{ filename: '.github/workflows/ci.yml', status: 'modified', contents_url: 'ci', patch: '@@ -1,0 +2,1 @@\n+# Run the tests.' },
+	{
+		filename: '.github/workflows/ci.yml',
+		status: 'modified',
+		contents_url: 'ci',
+		patch: '@@ -1,0 +2,1 @@\n+# Run the tests.',
+	},
 	{ filename: 'docs/old.md', status: 'removed', contents_url: 'old' },
 	{ filename: 'docs/diagram.md', status: 'modified', contents_url: 'diagram' },
 ];
@@ -715,7 +760,8 @@ const apiCalls = h => ({
 const UNPATCHED = 'No patch available for docs/diagram.md; skipping comment scan.';
 
 /** @param {ReturnType<typeof reviewHarness>} h */
-const fallbacks = h => h.warning.mock.calls.map(call => call.arguments[0]).filter(message => message !== UNPATCHED).length;
+const fallbacks = h =>
+	h.warning.mock.calls.map(call => call.arguments[0]).filter(message => message !== UNPATCHED).length;
 
 /** @param {ReturnType<typeof reviewHarness>} h */
 const reviewsOf = h => h.createReview.mock.calls.map(call => call.arguments[0]);
@@ -733,7 +779,10 @@ test('reads a public pull request without listFiles or contents API calls', asyn
 	await run(h.args);
 
 	assert.deepEqual(apiCalls(h), { listFiles: 0, contents: [] });
-	assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), [DIFF_URL, ...sourcePaths.map(path => RAW_URL + path)]);
+	assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), [
+		DIFF_URL,
+		...sourcePaths.map(path => RAW_URL + path),
+	]);
 	assert.deepEqual(h.warning.mock.calls.map(call => call.arguments[0]), [UNPATCHED]);
 
 	const api = visibilityHarness(true);
@@ -776,7 +825,10 @@ test('falls back to the API when a free fetch fails', async t => {
 			const h = visibilityHarness(false);
 			await run(h.args);
 
-			assert.deepEqual(apiCalls(h), { listFiles: 0, contents: sourcePaths.map(path => `${API_URL}${path}?ref=${'a'.repeat(40)}`) });
+			assert.deepEqual(apiCalls(h), {
+				listFiles: 0,
+				contents: sourcePaths.map(path => `${API_URL}${path}?ref=${'a'.repeat(40)}`),
+			});
 			assert.equal(fallbacks(h), sourcePaths.length);
 			assert.equal(h.setFailed.mock.callCount(), 0);
 			assert.equal(reviewsOf(h)[0].comments?.length, 3);
@@ -785,7 +837,10 @@ test('falls back to the API when a free fetch fails', async t => {
 });
 
 test('falls back to listFiles when the diff answer holds no file headers', async t => {
-	stubFetch(t, url => url === DIFF_URL ? Promise.resolve(new Response('<!DOCTYPE html>\n', { status: 200 })) : serveFree(url));
+	stubFetch(
+		t,
+		url => url === DIFF_URL ? Promise.resolve(new Response('<!DOCTYPE html>\n', { status: 200 })) : serveFree(url),
+	);
 	const h = visibilityHarness(false);
 	await run(h.args);
 
@@ -797,7 +852,12 @@ test('falls back to listFiles when the diff answer holds no file headers', async
 test('reads the diff of the event revision after a newer push', async t => {
 	const newer = [
 		...freeFiles,
-		{ filename: 'docs/third.md', status: 'added', contents_url: 'third', patch: '@@ -0,0 +1,1 @@\n+Moreover, a newer push added this.' },
+		{
+			filename: 'docs/third.md',
+			status: 'added',
+			contents_url: 'third',
+			patch: '@@ -0,0 +1,1 @@\n+Moreover, a newer push added this.',
+		},
 	];
 	const fetch = stubFetch(t, async url => {
 		if (url === 'https://github.com/owner/repo/pull/42.diff') return new Response(diffFor(newer), { status: 200 });
@@ -807,12 +867,22 @@ test('reads the diff of the event revision after a newer push', async t => {
 	await run(h.args);
 
 	assert.equal(fetch.mock.calls[0].arguments[0], DIFF_URL);
-	assert.deepEqual(reviewsOf(h)[0].comments?.map(comment => comment.path), ['docs/first.md', 'docs/first.md', 'docs/second.md']);
+	assert.deepEqual(reviewsOf(h)[0].comments?.map(comment => comment.path), [
+		'docs/first.md',
+		'docs/first.md',
+		'docs/second.md',
+	]);
 });
 
 test('leaves threads open when the event head is behind the pull request head', async t => {
 	const fetch = stubFetch(t, serveFree);
-	const newer = bodyFor({ path: 'docs/first.md', start: 9, end: 9, text: 'Moreover, a newer push added this.', reasons: ['connective glue'] });
+	const newer = bodyFor({
+		path: 'docs/first.md',
+		start: 9,
+		end: 9,
+		text: 'Moreover, a newer push added this.',
+		reasons: ['connective glue'],
+	});
 	const h = visibilityHarness(false, [newer]);
 	h.state.headRefOid = 'e'.repeat(40);
 	await run(h.args);

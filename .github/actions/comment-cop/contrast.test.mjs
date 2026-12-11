@@ -7,8 +7,16 @@ const contrast = '"X, not Y"';
 
 test('recognizes the README assurance as implicit contrast', () => {
 	const text = '`start` resumes early; running services remain uninterrupted.';
-	assert.deepEqual(proseFindings('README', text).map(f => f.reasons), [[contrast, 'semicolon-joined prose', 'stock technical wording']]);
-	assert.deepEqual(groupsFromPatch('README.md', `@@ -0,0 +1,1 @@\n+${text}\n`).map(g => g.reasons), [[contrast, 'semicolon-joined prose', 'stock technical wording']]);
+	assert.deepEqual(proseFindings('README', text).map(f => f.reasons), [[
+		contrast,
+		'semicolon-joined prose',
+		'stock technical wording',
+	]]);
+	assert.deepEqual(groupsFromPatch('README.md', `@@ -0,0 +1,1 @@\n+${text}\n`).map(g => g.reasons), [[
+		contrast,
+		'semicolon-joined prose',
+		'stock technical wording',
+	]]);
 });
 
 test('flags assurances of unchanged state across grammatical forms', () => {
@@ -79,7 +87,10 @@ test('handles line wrapping and independent string literals', () => {
 	assert.equal(commitFindings('commit', message)[0].reasons.includes(contrast), true);
 	const groups = groupsFromPatch('status.go', '@@ -0,0 +1,1 @@\n+message := "Services remain uninterrupted."\n');
 	assert.equal(groups[0].reasons.includes(contrast), true);
-	assert.deepEqual(groupsFromPatch('status.go', '@@ -0,0 +1,1 @@\n+fields := []string{"remain", "unchanged"}\n').map(g => g.reasons), [['stock technical wording']]);
+	assert.deepEqual(
+		groupsFromPatch('status.go', '@@ -0,0 +1,1 @@\n+fields := []string{"remain", "unchanged"}\n').map(g => g.reasons),
+		[['stock technical wording']],
+	);
 });
 
 test('deduplicates explicit and implicit contrast with the existing guidance', () => {
@@ -115,9 +126,18 @@ test('detects verification disclaimers beyond the literal not verified', () => {
 		'Checks were not run.',
 		'Validation is pending.',
 	]) {
-		assert.equal(proseFindings('verification', text).some(f => f.reasons.includes('verification disclaimer')), true, text);
+		assert.equal(
+			proseFindings('verification', text).some(f => f.reasons.includes('verification disclaimer')),
+			true,
+			text,
+		);
 	}
-	assert.equal(commitFindings('commit', 'Describe playback\n\nNot independently\nverified.')[0].reasons.includes('verification disclaimer'), true);
+	assert.equal(
+		commitFindings('commit', 'Describe playback\n\nNot independently\nverified.')[0].reasons.includes(
+			'verification disclaimer',
+		),
+		true,
+	);
 });
 
 test('distinguishes missing verification from affirmative checks and unrelated negation', () => {
@@ -131,5 +151,7 @@ test('distinguishes missing verification from affirmative checks and unrelated n
 	]) {
 		assert.equal(proseFindings('neutral', text).some(f => f.reasons.includes('verification disclaimer')), false, text);
 	}
-	assert.deepEqual(proseFindings('wording', 'The checker runs independently.').map(f => f.reasons), [['stock technical wording']]);
+	assert.deepEqual(proseFindings('wording', 'The checker runs independently.').map(f => f.reasons), [[
+		'stock technical wording',
+	]]);
 });

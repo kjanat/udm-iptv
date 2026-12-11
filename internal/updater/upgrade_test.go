@@ -88,19 +88,24 @@ func TestWorkflowIdentityBindsToReleaseTagWorkflow(t *testing.T) {
 	rejected := map[string]certificate.Summary{
 		"another repository's workflow": signer(
 			"https://github.com/attacker/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.0",
-			attestationIssuer, "https://github.com/attacker/udm-iptv"),
+			attestationIssuer, "https://github.com/attacker/udm-iptv",
+		),
 		"a branch instead of a tag": signer(
 			"https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/heads/master",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv"),
+			attestationIssuer, "https://github.com/kjanat/udm-iptv",
+		),
 		"another release's tag": signer(
 			"https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/tags/v4.2.0",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv"),
+			attestationIssuer, "https://github.com/kjanat/udm-iptv",
+		),
 		"a tag that extends the candidate's": signer(
 			"https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.0-rc1",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv"),
+			attestationIssuer, "https://github.com/kjanat/udm-iptv",
+		),
 		"another workflow in the repository": signer(
 			"https://github.com/kjanat/udm-iptv/.github/workflows/ci.yml@refs/tags/v4.3.0",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv"),
+			attestationIssuer, "https://github.com/kjanat/udm-iptv",
+		),
 		"a non-GitHub issuer":            signer(released, "https://accounts.google.com", "https://github.com/kjanat/udm-iptv"),
 		"a mismatched source repository": signer(released, attestationIssuer, "https://github.com/attacker/udm-iptv"),
 	}

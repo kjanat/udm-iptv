@@ -3,7 +3,17 @@
 /** @typedef {{kind: 'removed', path: string} | {kind: 'unpatched', path: string} | {kind: 'patched', path: string, patch: string}} DiffFile */
 
 /** @type {Map<string, number>} */
-const ESCAPES = new Map([['a', 7], ['b', 8], ['t', 9], ['n', 10], ['v', 11], ['f', 12], ['r', 13], ['"', 34], ['\\', 92]]);
+const ESCAPES = new Map([
+	['a', 7],
+	['b', 8],
+	['t', 9],
+	['n', 10],
+	['v', 11],
+	['f', 12],
+	['r', 13],
+	['"', 34],
+	['\\', 92],
+]);
 
 /** @param {string} text @returns {{name: string, rest: string}} */
 function quoted(text) {
@@ -83,7 +93,15 @@ export function filesFromDiff(diff) {
 	for (const line of lines) {
 		if (line.startsWith('diff --git ')) {
 			if (section !== null) files.push(fileFrom(section));
-			section = { header: line, oldPath: undefined, newPath: undefined, renamedTo: undefined, deleted: false, binary: false, hunks: null };
+			section = {
+				header: line,
+				oldPath: undefined,
+				newPath: undefined,
+				renamedTo: undefined,
+				deleted: false,
+				binary: false,
+				hunks: null,
+			};
 			continue;
 		}
 		if (section === null) continue;

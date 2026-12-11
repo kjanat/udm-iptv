@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { findMatches } from './matchers.mjs';
 import { bodyFor, commitFindings, groupsFromPatch, proseBody, ruleCatalog, wordingMatches } from './comment-cop.mjs';
+import { findMatches } from './matchers.mjs';
 
 test('covers every baseline wording family with its stable rule ID', () => {
 	for (const [ruleId, text] of [
@@ -40,7 +40,10 @@ test('covers every baseline wording family with its stable rule ID', () => {
 	}
 	const subject = 'x'.repeat(51);
 	assert.equal(commitFindings('commit', subject)[0].matches[0].ruleId, 'subject-length');
-	const [group] = groupsFromPatch('rule.go', '@@ -0,0 +1,4 @@\n+\t// Parse input.\n+\t// Apply values.\n+\t// Return output.\n+\tparse()\n');
+	const [group] = groupsFromPatch(
+		'rule.go',
+		'@@ -0,0 +1,4 @@\n+\t// Parse input.\n+\t// Apply values.\n+\t// Return output.\n+\tparse()\n',
+	);
 	assert.equal(group.matches.some(m => m.ruleId === 'comment-length'), true);
 });
 
@@ -50,8 +53,16 @@ test('reports exact source slices after wrapping, indentation and Unicode', () =
 	for (const match of matches) {
 		assert.equal(text.slice(match.start, match.end), match.text);
 	}
-	assert.deepEqual(matches.filter(m => m.ruleId === 'stock-wording').map(m => m.text), ['Keep', 'legacy', 'independently', 'Keep']);
-	assert.equal(matches.some(m => m.ruleId === 'verification-disclaimer' && m.text === 'Not\r\n   independently verified'), true);
+	assert.deepEqual(matches.filter(m => m.ruleId === 'stock-wording').map(m => m.text), [
+		'Keep',
+		'legacy',
+		'independently',
+		'Keep',
+	]);
+	assert.equal(
+		matches.some(m => m.ruleId === 'verification-disclaimer' && m.text === 'Not\r\n   independently verified'),
+		true,
+	);
 });
 
 test('maps comment and literal matches to their original text block', () => {
@@ -76,8 +87,16 @@ test('avoids fabricating a noun chain across paragraph or literal boundaries', (
 
 test('reports every word occurrence and one longest noun-chain span', () => {
 	const matches = wordingMatches('Keep artifact action pins. Keep artifact action pins.');
-	assert.deepEqual(matches.filter(m => m.ruleId === 'technical-noun-chain').map(m => m.text), ['artifact action pins', 'artifact action pins']);
-	assert.deepEqual(matches.filter(m => m.ruleId === 'stock-wording').map(m => m.text), ['Keep', 'pins', 'Keep', 'pins']);
+	assert.deepEqual(matches.filter(m => m.ruleId === 'technical-noun-chain').map(m => m.text), [
+		'artifact action pins',
+		'artifact action pins',
+	]);
+	assert.deepEqual(matches.filter(m => m.ruleId === 'stock-wording').map(m => m.text), [
+		'Keep',
+		'pins',
+		'Keep',
+		'pins',
+	]);
 });
 
 test('escapes match text in review bodies', () => {
@@ -127,7 +146,19 @@ test('CLI exports scan findings as JSON with the normal finding exit codes', t =
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	const git = (/** @type {string[]} */ args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 	git(['init', '--quiet']);
-	git(['-c', 'user.name=Cop', '-c', 'user.email=cop@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '--message', 'init']);
+	git([
+		'-c',
+		'user.name=Cop',
+		'-c',
+		'user.email=cop@example.com',
+		'-c',
+		'commit.gpgsign=false',
+		'commit',
+		'--quiet',
+		'--allow-empty',
+		'--message',
+		'init',
+	]);
 	const scan = () => spawnSync(process.execPath, [script.pathname, '--json', 'HEAD'], { cwd, encoding: 'utf8' });
 
 	const clean = scan();
@@ -140,7 +171,10 @@ test('CLI exports scan findings as JSON with the normal finding exit codes', t =
 	const report = JSON.parse(result.stdout);
 	assert.equal(report.base, 'HEAD');
 	assert.equal(report.total, 1);
-	assert.deepEqual(report.groups.map((/** @type {{path: string, reasons: string[]}} */ group) => [group.path, group.reasons]), [['notes.md', ['filler phrase']]]);
+	assert.deepEqual(
+		report.groups.map((/** @type {{path: string, reasons: string[]}} */ group) => [group.path, group.reasons]),
+		[['notes.md', ['filler phrase']]],
+	);
 	for (const finding of [...report.groups, ...report.prose]) {
 		for (const match of finding.matches) assert.equal(finding.text.slice(match.start, match.end), match.text);
 	}

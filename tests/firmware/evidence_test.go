@@ -88,7 +88,8 @@ func saveFirmwareCommand(directory string, result evidenceResult, output []byte)
 	}
 	return errors.Join(
 		atomicfile.Write(filepath.Join(directory, "command.json"), metadata, filemode.PrivateFile),
-		atomicfile.Write(filepath.Join(directory, "output.log"), output, filemode.PrivateFile))
+		atomicfile.Write(filepath.Join(directory, "output.log"), output, filemode.PrivateFile),
+	)
 }
 
 var errEvidencePartial = errors.New("collector exited with partial output")
