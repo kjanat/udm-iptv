@@ -29,12 +29,10 @@ for binary in curl git jq; do
 	fi
 done
 
-if command -v dprint >/dev/null; then
-	formatter=(dprint)
-elif command -v npx >/dev/null; then
-	formatter=(npx -y dprint@latest)
+if command -v kprint >/dev/null; then
+	formatter=(kprint)
 else
-	fail 'neither dprint nor npx is installed'
+	fail 'kprint is not installed'
 	exit 1
 fi
 
