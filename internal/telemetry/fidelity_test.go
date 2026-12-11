@@ -207,7 +207,7 @@ func TestTransportRejectionIsCountedLocally(t *testing.T) {
 func TestTransportHonorsRevocationBeforeClientReportDelivery(t *testing.T) {
 	r := &Reporter{configPath: filepath.Join(t.TempDir(), "config.json")}
 	value := configtest.Custom()
-	value.Telemetry.Enabled = false
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(false)
 	if err := config.Save(r.configPath, value); err != nil {
 		t.Fatal(err)
 	}

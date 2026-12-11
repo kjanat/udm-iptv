@@ -46,7 +46,7 @@ type cobraRun func(*cobra.Command, []string) error
 func (application *Application) reporting(operation string, run cobraRun) cobraRun {
 	return func(command *cobra.Command, args []string) error {
 		value, err := config.Load(application.ConfigPath)
-		if err != nil || !value.Telemetry.Enabled {
+		if err != nil || !value.Telemetry.RemoteReportingConsented() {
 			return run(command, args)
 		}
 		reporter, err := telemetry.New(value.Telemetry, application.Version, application.ConfigPath, application.StateDir)
@@ -134,7 +134,7 @@ func (application *Application) reportRun(ctx context.Context, operation string,
 		return nil
 	}
 	value, err := config.Load(application.ConfigPath)
-	if err != nil || !value.Telemetry.Enabled {
+	if err != nil || !value.Telemetry.RemoteReportingConsented() {
 		return run(ctx)
 	}
 	reporter, err := telemetry.New(value.Telemetry, application.Version, application.ConfigPath, application.StateDir)

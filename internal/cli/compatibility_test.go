@@ -32,7 +32,7 @@ func TestLegacyDiagnoseNamesAndJSONFormat(t *testing.T) {
 				value := config.DefaultKPN()
 				value.WAN.Interface = "test-wan"
 				value.LAN.Interfaces = []string{"br0"}
-				value.Telemetry.Enabled = false
+				value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(false)
 				if err := config.Save(application.ConfigPath, value); err != nil {
 					t.Fatal(err)
 				}

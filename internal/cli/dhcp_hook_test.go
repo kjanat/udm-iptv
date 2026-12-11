@@ -20,7 +20,8 @@ func TestRecoverableDHCPHooksDoNotReportExceptions(t *testing.T) {
 			directory := t.TempDir()
 			path := filepath.Join(directory, "config.json")
 			value := configtest.Custom()
-			value.Telemetry.Enabled, value.Telemetry.Errors, value.Telemetry.Logs = true, true, true
+			value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
+			value.Telemetry.Errors, value.Telemetry.Logs = true, true
 			if err := config.Save(path, value); err != nil {
 				t.Fatal(err)
 			}

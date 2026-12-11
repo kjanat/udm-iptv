@@ -32,7 +32,7 @@ func TestProviderSuggestionNamesTheNetwork(t *testing.T) {
 	app := &Application{Err: &out, networkIdentity: func(context.Context) telemetry.NetworkIdentity {
 		return telemetry.NetworkIdentity{IP: "203.0.113.10", ASN: "AS1136", Provider: "kpn", Method: "asn", Confidence: "medium", Status: "ip-and-asn"}
 	}}
-	suggestion, err := app.suggestProvider(context.Background(), config.Default().Telemetry)
+	suggestion, err := app.suggestProvider(context.Background(), config.Default().Telemetry.WithRecordedReportingAnswer(true))
 	if err != nil || suggestion != "kpn" {
 		t.Fatalf("suggestion %q, %v", suggestion, err)
 	}
@@ -46,7 +46,7 @@ func TestProviderLookupFailureIsShown(t *testing.T) {
 	app := &Application{Err: &out, networkIdentity: func(context.Context) telemetry.NetworkIdentity {
 		return telemetry.NetworkIdentity{Provider: "unknown", Method: "none", Status: "unavailable", LookupError: "request public IP: context deadline exceeded after 3000 ms"}
 	}}
-	suggestion, err := app.suggestProvider(context.Background(), config.Default().Telemetry)
+	suggestion, err := app.suggestProvider(context.Background(), config.Default().Telemetry.WithRecordedReportingAnswer(true))
 	if err != nil || suggestion != "" {
 		t.Fatalf("suggestion %q, %v", suggestion, err)
 	}
@@ -64,7 +64,7 @@ func TestProviderLookupOptOutAndPrivateOutput(t *testing.T) {
 
 			return telemetry.NetworkIdentity{IP: "203.0.113.10", PTR: "private-customer.kpn.net", Provider: "kpn", Method: "ptr-suffix", Confidence: "low", Status: "ip-and-ptr"}
 		}}
-		settings := config.Default().Telemetry
+		settings := config.Default().Telemetry.WithRecordedReportingAnswer(true)
 		settings.NetworkIdentity = enabled
 		suggestion, err := app.suggestProvider(context.Background(), settings)
 		if err != nil {

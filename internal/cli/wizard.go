@@ -78,7 +78,7 @@ func (application *Application) runConfigureForm(ctx context.Context, value *con
 // settings are the answers the user has just given, never the defaults.
 func (application *Application) suggestProvider(ctx context.Context, settings config.Telemetry) (string, error) {
 	application.providerSuggestion = ""
-	if application.networkIdentity == nil || !settings.Enabled || !settings.NetworkIdentity {
+	if application.networkIdentity == nil || !settings.RemoteReportingConsented() || !settings.NetworkIdentity {
 		return "", nil
 	}
 	err := writeString(application.Err, "Checking provider from your internet address…\n")

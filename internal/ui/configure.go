@@ -311,11 +311,13 @@ type configureSession struct {
 	answered   Answered
 	chosen     selection
 	discover   Discover
-	remaining  int
-	asked      int
-	start      int
-	accepted   bool
-	fresh      bool
+
+	reportingQuestionAsked bool
+	remaining              int
+	asked                  int
+	start                  int
+	accepted               bool
+	fresh                  bool
 }
 
 // Discover returns a provider suggestion for the answered reporting settings,
@@ -358,9 +360,14 @@ func configure(ctx context.Context, value *config.Config, catalog config.Catalog
 		remaining:  estimate.visibleFields() + reviewQuestions,
 		accepted:   true,
 		fresh:      fresh,
+
+		reportingQuestionAsked: !fresh && !answered.has("telemetry"),
 	}
 	if err := session.walk(ctx); err != nil {
 		return err
+	}
+	if session.reportingQuestionAsked {
+		draft.Telemetry = draft.Telemetry.WithRecordedReportingAnswer(draft.Telemetry.RemoteReportingConsented())
 	}
 	config.NormalizeAddressing(&draft)
 	config.NormalizeProxy(&draft)
@@ -404,6 +411,7 @@ func (session *configureSession) askConsent(ctx context.Context) (wizardStage, e
 		if err := session.run(ctx, wizardForm(page).steps(0, session.remaining)); err != nil {
 			return stageConsent, err
 		}
+		session.reportingQuestionAsked = true
 	}
 	suggestion, err := session.discover(ctx, session.draft.Telemetry)
 	if err != nil {
@@ -593,7 +601,19 @@ func telemetryConsent(settings *config.Telemetry) huh.Field {
 	return huh.NewConfirm().Key("telemetry").
 		Title("Help improve udm-iptv?").
 		Description("Share failures, metrics and your settings with the maintainer.").
-		Affirmative("Yes").Negative("No").Value(&settings.Enabled)
+		Affirmative("Yes").Negative("No").Accessor(recordedReportingAnswer{settings: settings})
+}
+
+type recordedReportingAnswer struct {
+	settings *config.Telemetry
+}
+
+func (answer recordedReportingAnswer) Get() bool {
+	return answer.settings.RemoteReportingConsented()
+}
+
+func (answer recordedReportingAnswer) Set(remoteReportingAccepted bool) {
+	*answer.settings = answer.settings.WithRecordedReportingAnswer(remoteReportingAccepted)
 }
 
 func clone(value config.Config) config.Config {

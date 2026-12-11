@@ -60,10 +60,11 @@ type firstConfigurationCase struct {
 
 func TestFirstConfigurationResearchAndOptOut(t *testing.T) {
 	for _, testCase := range []firstConfigurationCase{
-		{name: "enabled", args: nil, wantReport: true, wantLookups: 1},
+		{name: "unanswered", args: nil, wantReport: false, wantLookups: 0},
+		{name: "enabled", args: []string{"--telemetry=true"}, wantReport: true, wantLookups: 1},
 		{name: "disabled", args: []string{"--telemetry=false"}, wantReport: false, wantLookups: 0},
-		{name: "no-network", args: []string{"--telemetry-network-identity=false"}, wantReport: true, wantLookups: 0},
-		{name: "no-presets", args: []string{"--telemetry-presets=false"}, wantReport: false, wantLookups: 0},
+		{name: "no-network", args: []string{"--telemetry=true", "--telemetry-network-identity=false"}, wantReport: true, wantLookups: 0},
+		{name: "no-presets", args: []string{"--telemetry=true", "--telemetry-presets=false"}, wantReport: false, wantLookups: 0},
 	} {
 		t.Run(testCase.name, func(t *testing.T) { runFirstConfigurationCase(t, testCase) })
 	}

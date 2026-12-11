@@ -143,7 +143,7 @@ func runInstallPreviewCase(t *testing.T, testCase installPreviewCase) {
 	var out bytes.Buffer
 	application := &Application{ConfigPath: filepath.Join(directory, "config.json"), StateDir: directory, Out: &out, Err: &out}
 	value := configtest.Custom()
-	value.Telemetry.Enabled = true
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
 	if testCase.existing {
 		if err := config.Save(application.ConfigPath, value); err != nil {
 			t.Fatal(err)

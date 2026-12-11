@@ -43,7 +43,7 @@ func runPreviewCase(t *testing.T, testCase previewCase) {
 		if value.Profile != "tweak" {
 			t.Fatal("profile flag not used")
 		}
-		value.Telemetry.Enabled = true
+		value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
 		value.WAN.VLAN = 123
 
 		return testCase.promptErr

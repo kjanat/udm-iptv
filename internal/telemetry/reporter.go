@@ -195,7 +195,7 @@ func newReporter(settings config.Telemetry, version string, transport sentry.Tra
 }
 
 func reportingEnabled(settings config.Telemetry) bool {
-	return settings.Enabled && (settings.Errors || settings.Logs || settings.Metrics || settings.Tracing || settings.Presets || settings.NetworkIdentity)
+	return settings.RemoteReportingConsented() && (settings.Errors || settings.Logs || settings.Metrics || settings.Tracing || settings.Presets || settings.NetworkIdentity)
 }
 
 // allow bounds each signal independently; the key space is fixed by this package.
@@ -208,7 +208,7 @@ func (r *Reporter) allow(kind string, maximum int) bool {
 			r.deliveryIssue(kind, "cannot read telemetry settings: "+err.Error())
 			return false
 		}
-		if !value.Telemetry.Enabled {
+		if !value.Telemetry.RemoteReportingConsented() {
 			return false
 		}
 		permitted := map[string]bool{"errors": value.Telemetry.Errors, "logs": value.Telemetry.Logs, "metrics": value.Telemetry.Metrics, "traces": value.Telemetry.Tracing, "presets": value.Telemetry.Presets, "network": value.Telemetry.NetworkIdentity}
@@ -518,7 +518,7 @@ func (r *Reporter) MetricsEnabled() bool {
 		r.deliveryIssue("metrics", "cannot read telemetry settings: "+err.Error())
 		return false
 	}
-	return value.Telemetry.Enabled && value.Telemetry.Metrics
+	return value.Telemetry.RemoteReportingConsented() && value.Telemetry.Metrics
 }
 
 func (r *Reporter) allowsEvent(event *sentry.Event) bool {

@@ -67,7 +67,7 @@ type profileSwitchResult struct {
 func twoProfileCatalog(t *testing.T) (config.Config, config.Config, config.Catalog) {
 	t.Helper()
 	value := configtest.KPN()
-	value.Telemetry.Enabled = true
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
 	selected, err := config.FromProfile("tweak", value)
 	if err != nil {
 		t.Fatalf("FromProfile(tweak): %v", err)
@@ -621,9 +621,7 @@ func TestVLANFieldAcceptsDigitsOnly(t *testing.T) {
 func TestConfigureFreshAsksBeforeItLooksUp(t *testing.T) {
 	t.Parallel()
 	value := configtest.Custom()
-	if !value.Telemetry.Enabled || !value.Telemetry.NetworkIdentity {
-		t.Fatal("defaults no longer enable reporting, so this asserts nothing")
-	}
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(true)
 	var order []string
 	var answered config.Telemetry
 	lookups := 0
@@ -745,5 +743,55 @@ func TestDHCPRoutePolicySelectSavesNATDestinations(t *testing.T) {
 	_, _ = field.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if selectedPolicy != config.RoutesNATDestinations {
 		t.Fatalf("saved %q, want %q", selectedPolicy, config.RoutesNATDestinations)
+	}
+}
+
+func TestReportingQuestionAnswerRecordsConsent(t *testing.T) {
+	t.Parallel()
+	settings := configtest.Custom().Telemetry
+	answer := recordedReportingAnswer{settings: &settings}
+	if answer.Get() {
+		t.Fatal("unanswered reporting question starts on yes")
+	}
+	answer.Set(true)
+	everyCategory := config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true, Logs: true, Metrics: true, Tracing: true, Presets: true, NetworkIdentity: true, TraceRate: config.DefaultTraceRate}
+	if settings != everyCategory || !answer.Get() {
+		t.Fatalf("yes did not save granted consent: %+v", settings)
+	}
+	answer.Set(false)
+	if settings.Consent != config.TelemetryConsentDeclined || settings.RemoteReportingConsented() || answer.Get() {
+		t.Fatalf("no did not save declined consent: %+v", settings)
+	}
+}
+
+func TestEnterOnPreselectedNoSavesDeclinedConsent(t *testing.T) {
+	t.Parallel()
+	value := configtest.Custom()
+	discover := func(context.Context, config.Telemetry) (string, error) { return "", nil }
+	run := func(context.Context, *Wizard) error { return nil }
+	if err := ConfigureFresh(t.Context(), &value, config.DefaultCatalog(), run, discover, nil); err != nil {
+		t.Fatal(err)
+	}
+	if value.Telemetry.Consent != config.TelemetryConsentDeclined || value.Telemetry.RemoteReportingConsented() {
+		t.Fatalf("accepting the preselected No saved %+v", value.Telemetry)
+	}
+}
+
+func TestEnterOnPreselectedNoInSettingsFormSavesDeclinedConsent(t *testing.T) {
+	t.Parallel()
+	value := configtest.Custom()
+	run := func(context.Context, *Wizard) error { return nil }
+	if err := Configure(t.Context(), &value, config.DefaultCatalog(), run); err != nil {
+		t.Fatal(err)
+	}
+	if value.Telemetry.Consent != config.TelemetryConsentDeclined || value.Telemetry.RemoteReportingConsented() {
+		t.Fatalf("accepting the preselected No saved %+v", value.Telemetry)
+	}
+	answered := configtest.Custom()
+	if err := ConfigureSuggested(t.Context(), &answered, config.DefaultCatalog(), run, "", Answered{"telemetry"}); err != nil {
+		t.Fatal(err)
+	}
+	if answered.Telemetry.Consent != config.TelemetryConsentUnanswered {
+		t.Fatalf("a skipped reporting question saved %+v", answered.Telemetry)
 	}
 }

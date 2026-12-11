@@ -30,7 +30,7 @@ printf '{"MESSAGE":"requested %s records","_SYSTEMD_UNIT":"udm-iptv-restore.serv
 	settings := config.DefaultKPN()
 	settings.WAN.Interface = "test-wan"
 	settings.LAN.Interfaces = []string{"br0"}
-	settings.Telemetry.Enabled = false
+	settings.Telemetry = settings.Telemetry.WithRecordedReportingAnswer(false)
 	if err := config.Save(path, settings); err != nil {
 		t.Fatal(err)
 	}

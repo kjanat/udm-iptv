@@ -123,20 +123,55 @@ func decodeTelemetry(data []byte) (Telemetry, error) {
 	if err := json.Unmarshal(data, (*raw)(&value)); err != nil {
 		return Telemetry{}, fmt.Errorf("parse configuration: %w", err)
 	}
+	value.Enabled = value.RemoteReportingConsented()
 
 	return value, nil
 }
 
 // Telemetry holds the configuration for telemetry collection and reporting.
 type Telemetry struct {
-	Presets         bool    `json:"presets"`
-	NetworkIdentity bool    `json:"networkIdentity"`
-	Enabled         bool    `json:"enabled"`
-	Errors          bool    `json:"errors"`
-	Logs            bool    `json:"logs"`
-	Metrics         bool    `json:"metrics"`
-	Tracing         bool    `json:"tracing"`
-	TraceRate       float64 `json:"traceRate"`
+	Consent         TelemetryConsent `json:"consent,omitempty"`
+	Presets         bool             `json:"presets"`
+	NetworkIdentity bool             `json:"networkIdentity"`
+	Enabled         bool             `json:"enabled"`
+	Errors          bool             `json:"errors"`
+	Logs            bool             `json:"logs"`
+	Metrics         bool             `json:"metrics"`
+	Tracing         bool             `json:"tracing"`
+	TraceRate       float64          `json:"traceRate"`
+}
+
+// TelemetryConsent is the user's answer to the remote reporting question.
+type TelemetryConsent string
+
+// The wizard and the --telemetry flag write the answer to the reporting question.
+const (
+	TelemetryConsentUnanswered TelemetryConsent = ""
+	TelemetryConsentGranted    TelemetryConsent = "granted"
+	TelemetryConsentDeclined   TelemetryConsent = "declined"
+)
+
+// RemoteReportingConsented reports whether the user turned remote reporting on.
+func (value Telemetry) RemoteReportingConsented() bool {
+	return value.Enabled && value.Consent == TelemetryConsentGranted
+}
+
+// WithRecordedReportingAnswer returns value with the user's answer to the reporting question.
+func (value Telemetry) WithRecordedReportingAnswer(remoteReportingAccepted bool) Telemetry {
+	value.Enabled = remoteReportingAccepted
+	value.Consent = TelemetryConsentDeclined
+	if remoteReportingAccepted {
+		value.Consent = TelemetryConsentGranted
+		if !value.anyRemoteReportingCategorySelected() {
+			value.Errors, value.Logs, value.Metrics, value.Tracing, value.Presets, value.NetworkIdentity = true, true, true, true, true, true
+		}
+	}
+
+	return value
+}
+
+func (value Telemetry) anyRemoteReportingCategorySelected() bool {
+	return value.Errors || value.Logs || value.Metrics || value.Tracing || value.Presets || value.NetworkIdentity
 }
 
 // WAN holds the configuration for the WAN interface, including VLAN settings,
@@ -219,7 +254,7 @@ func genericBase() Config {
 }
 
 func defaultTelemetry() Telemetry {
-	return Telemetry{Enabled: true, Errors: true, Logs: true, Metrics: true, Tracing: true, TraceRate: DefaultTraceRate, Presets: true, NetworkIdentity: true}
+	return Telemetry{TraceRate: DefaultTraceRate}
 }
 
 // Default is a configuration with no provider in it: the interface names and

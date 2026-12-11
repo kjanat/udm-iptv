@@ -219,7 +219,7 @@ func (f *configureFlags) applyReporting(command *cobra.Command, value *config.Co
 	if f.telemetry.Enabled && reportingFullyOff(value.Telemetry) {
 		value.Telemetry = config.Default().Telemetry
 	}
-	value.Telemetry.Enabled = f.telemetry.Enabled
+	value.Telemetry = value.Telemetry.WithRecordedReportingAnswer(f.telemetry.Enabled)
 }
 
 func reportingFullyOff(value config.Telemetry) bool {
