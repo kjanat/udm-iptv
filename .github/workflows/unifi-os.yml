@@ -62,7 +62,7 @@ jobs:
   test-install:
     needs: [build-deb, catalog]
     name: ${{ format('{0} ({1} to {2}) {3} test install', matrix.model, matrix.firmwares[0].version, matrix.firmwares[1].version, matrix.channel) }}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     permissions: { contents: read, packages: write }
     defaults: { run: { working-directory: docker/unifi-os } }
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.catalog.outputs.matrix) }}" } }
@@ -112,6 +112,8 @@ jobs:
         uses: $/.github/actions/unifi-os-container-logs
         with: { model: "${{ matrix.model }}" }
         background: true
+      - name: Load the legacy iptables NAT table into the runner kernel
+        run: sudo modprobe iptable_nat
       - run: ./test-install.sh "${MODEL}" udm-iptv_*.deb
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Stop following integration container logs
