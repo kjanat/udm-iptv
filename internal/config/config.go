@@ -141,10 +141,10 @@ type Telemetry struct {
 	TraceRate       float64          `json:"traceRate"`
 }
 
-// TelemetryConsent is the recorded answer to the remote reporting question.
+// TelemetryConsent is the user's answer to the remote reporting question.
 type TelemetryConsent string
 
-// The reporting question is unanswered until the wizard or the --telemetry flag records an answer.
+// The wizard and the --telemetry flag write the answer to the reporting question.
 const (
 	TelemetryConsentUnanswered TelemetryConsent = ""
 	TelemetryConsentGranted    TelemetryConsent = "granted"
@@ -162,9 +162,16 @@ func (value Telemetry) WithRecordedReportingAnswer(remoteReportingAccepted bool)
 	value.Consent = TelemetryConsentDeclined
 	if remoteReportingAccepted {
 		value.Consent = TelemetryConsentGranted
+		if !value.anyRemoteReportingCategorySelected() {
+			value.Errors, value.Logs, value.Metrics, value.Tracing, value.Presets, value.NetworkIdentity = true, true, true, true, true, true
+		}
 	}
 
 	return value
+}
+
+func (value Telemetry) anyRemoteReportingCategorySelected() bool {
+	return value.Errors || value.Logs || value.Metrics || value.Tracing || value.Presets || value.NetworkIdentity
 }
 
 // WAN holds the configuration for the WAN interface, including VLAN settings,
@@ -241,7 +248,7 @@ func genericBase() Config {
 }
 
 func defaultTelemetry() Telemetry {
-	return Telemetry{Enabled: false, Errors: true, Logs: true, Metrics: true, Tracing: true, TraceRate: DefaultTraceRate, Presets: true, NetworkIdentity: true}
+	return Telemetry{TraceRate: DefaultTraceRate}
 }
 
 // Default is a configuration with no provider in it: the interface names and

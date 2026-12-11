@@ -5,10 +5,11 @@ Reporting helps diagnose failures and improve provider presets.
 I do not share this data with ISPs, Ubiquiti, or anyone else. It stays in my Sentry project. I use it to improve provider profiles, to see which firmware builds break IPTV so I can react faster, to find where the CLI or wizard loses people, and to learn which profiles work on which kind of connection so more profiles can be added.
 
 - Remote reporting is off until you say yes. Nothing is sent to Sentry, no check-in runs and no public IP or reverse-DNS lookup happens before that.
-- You say yes by answering “Help improve udm-iptv?” with Yes in the setup wizard, or by running `udm-iptv configure set --telemetry=true`.
+- You say yes by answering "Help improve udm-iptv?" with Yes in the setup wizard, or by running `udm-iptv configure set --telemetry=true`.
 - The answer is saved as `telemetry.consent` in the configuration file: `granted` or `declined`. Reporting runs only when `consent` is `granted` and `enabled` is `true`.
 - Debian installations, `configure set --profile`, imported 4.x configurations and firmware restores leave reporting off.
-- A configuration saved by an earlier v5 preview has no `consent` value and loads with reporting off, whatever its `enabled` value says. Answer the question again to turn reporting on.
+- An earlier v5 preview saved its configuration without a `consent` value. That file loads with reporting off, whatever its `enabled` value says. Answer the question again to turn reporting on.
+- A default configuration has every category off. A yes turns all six categories on when none is selected, and keeps your selection otherwise.
 - Existing opt-outs remain.
 - Status, `udm-iptv diagnose` and the local service log work with reporting off.
 - Reports reach the maintainer's Sentry project through HTTPS.
@@ -42,7 +43,7 @@ Individual categories can also be disabled:
 | `--telemetry-network-identity` | Public IP and reverse-DNS hostname (PTR)                                      |
 
 Network identity requires preset reporting to be enabled.
-Individual category flags do not enable the master switch and do not record consent.
+Individual category flags do not enable the master switch and do not change `telemetry.consent`.
 A persistent installation ID correlates enabled operational reporting even when preset reporting is disabled.
 
 ## Configuration reports

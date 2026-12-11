@@ -741,11 +741,44 @@ func TestReportingQuestionAnswerRecordsConsent(t *testing.T) {
 		t.Fatal("unanswered reporting question starts on yes")
 	}
 	answer.Set(true)
-	if settings.Consent != config.TelemetryConsentGranted || !settings.RemoteReportingConsented() || !answer.Get() {
-		t.Fatalf("yes did not record consent: %+v", settings)
+	everyCategory := config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true, Logs: true, Metrics: true, Tracing: true, Presets: true, NetworkIdentity: true, TraceRate: config.DefaultTraceRate}
+	if settings != everyCategory || !answer.Get() {
+		t.Fatalf("yes did not save granted consent: %+v", settings)
 	}
 	answer.Set(false)
 	if settings.Consent != config.TelemetryConsentDeclined || settings.RemoteReportingConsented() || answer.Get() {
-		t.Fatalf("no did not record the refusal: %+v", settings)
+		t.Fatalf("no did not save declined consent: %+v", settings)
+	}
+}
+
+func TestEnterOnPreselectedNoSavesDeclinedConsent(t *testing.T) {
+	t.Parallel()
+	value := configtest.Custom()
+	discover := func(context.Context, config.Telemetry) (string, error) { return "", nil }
+	run := func(context.Context, *Wizard) error { return nil }
+	if err := ConfigureFresh(t.Context(), &value, config.DefaultCatalog(), run, discover, nil); err != nil {
+		t.Fatal(err)
+	}
+	if value.Telemetry.Consent != config.TelemetryConsentDeclined || value.Telemetry.RemoteReportingConsented() {
+		t.Fatalf("accepting the preselected No saved %+v", value.Telemetry)
+	}
+}
+
+func TestEnterOnPreselectedNoInSettingsFormSavesDeclinedConsent(t *testing.T) {
+	t.Parallel()
+	value := configtest.Custom()
+	run := func(context.Context, *Wizard) error { return nil }
+	if err := Configure(t.Context(), &value, config.DefaultCatalog(), run); err != nil {
+		t.Fatal(err)
+	}
+	if value.Telemetry.Consent != config.TelemetryConsentDeclined || value.Telemetry.RemoteReportingConsented() {
+		t.Fatalf("accepting the preselected No saved %+v", value.Telemetry)
+	}
+	answered := configtest.Custom()
+	if err := ConfigureSuggested(t.Context(), &answered, config.DefaultCatalog(), run, "", Answered{"telemetry"}); err != nil {
+		t.Fatal(err)
+	}
+	if answered.Telemetry.Consent != config.TelemetryConsentUnanswered {
+		t.Fatalf("a skipped reporting question saved %+v", answered.Telemetry)
 	}
 }

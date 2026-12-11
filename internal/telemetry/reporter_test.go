@@ -840,7 +840,7 @@ func TestReporterWithoutRecordedConsentStaysOffline(t *testing.T) {
 		transport := &recordingTransport{}
 		r, err := newReporter(settings, "test", transport, "https://public@example.invalid/2")
 		if err != nil || r.client != nil || transport.configured {
-			t.Fatalf("reporter without recorded consent initialized Sentry: %+v, %v", settings, err)
+			t.Fatalf("reporter without granted consent initialized Sentry: %+v, %v", settings, err)
 		}
 	}
 }

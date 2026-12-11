@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kjanat/udm-iptv/internal/atomicfile"
@@ -89,7 +91,7 @@ func TestSavedTelemetryWithoutConsentRecordLoadsAsOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	if value.Telemetry.Enabled || value.Telemetry.RemoteReportingConsented() {
-		t.Fatalf("saved defaults without a consent record enabled reporting: %+v", value.Telemetry)
+		t.Fatalf("saved defaults without a consent value enabled reporting: %+v", value.Telemetry)
 	}
 	declined, err := decodeConfig([]byte(savedConfigurationPrefix + `{"consent":"declined","enabled":true}}`))
 	if err != nil {
@@ -116,5 +118,25 @@ func TestRecordedReportingAnswerSurvivesSaveAndLoad(t *testing.T) {
 		if loaded.Telemetry != value.Telemetry || loaded.Telemetry.RemoteReportingConsented() != accepted {
 			t.Fatalf("answer %t loaded as %+v", accepted, loaded.Telemetry)
 		}
+	}
+}
+
+func TestDefaultTelemetrySelectsNoRemoteCategory(t *testing.T) {
+	t.Parallel()
+	data, err := json.Marshal(Default().Telemetry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "true") {
+		t.Fatalf("default telemetry block holds a true value: %s", data)
+	}
+	granted := Default().Telemetry.WithRecordedReportingAnswer(true)
+	everyCategory := Telemetry{Consent: TelemetryConsentGranted, Enabled: true, Errors: true, Logs: true, Metrics: true, Tracing: true, Presets: true, NetworkIdentity: true, TraceRate: DefaultTraceRate}
+	if granted != everyCategory {
+		t.Fatalf("granted consent left a category off: %+v", granted)
+	}
+	narrowed := Telemetry{Errors: true, TraceRate: DefaultTraceRate}.WithRecordedReportingAnswer(true)
+	if narrowed != (Telemetry{Consent: TelemetryConsentGranted, Enabled: true, Errors: true, TraceRate: DefaultTraceRate}) {
+		t.Fatalf("granted consent replaced a saved category choice: %+v", narrowed)
 	}
 }

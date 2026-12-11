@@ -311,11 +311,13 @@ type configureSession struct {
 	answered   Answered
 	chosen     selection
 	discover   Discover
-	remaining  int
-	asked      int
-	start      int
-	accepted   bool
-	fresh      bool
+
+	reportingQuestionAsked bool
+	remaining              int
+	asked                  int
+	start                  int
+	accepted               bool
+	fresh                  bool
 }
 
 // Discover returns a provider suggestion for the answered reporting settings,
@@ -358,9 +360,14 @@ func configure(ctx context.Context, value *config.Config, catalog config.Catalog
 		remaining:  estimate.visibleFields() + reviewQuestions,
 		accepted:   true,
 		fresh:      fresh,
+
+		reportingQuestionAsked: !fresh && !answered.has("telemetry"),
 	}
 	if err := session.walk(ctx); err != nil {
 		return err
+	}
+	if session.reportingQuestionAsked {
+		draft.Telemetry = draft.Telemetry.WithRecordedReportingAnswer(draft.Telemetry.RemoteReportingConsented())
 	}
 	config.NormalizeAddressing(&draft)
 	config.NormalizeProxy(&draft)
@@ -404,6 +411,7 @@ func (session *configureSession) askConsent(ctx context.Context) (wizardStage, e
 		if err := session.run(ctx, wizardForm(page).steps(0, session.remaining)); err != nil {
 			return stageConsent, err
 		}
+		session.reportingQuestionAsked = true
 	}
 	suggestion, err := session.discover(ctx, session.draft.Telemetry)
 	if err != nil {

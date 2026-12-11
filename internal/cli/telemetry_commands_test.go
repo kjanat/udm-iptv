@@ -306,3 +306,27 @@ func assertInvocationReport(t *testing.T, testCase commandInvocationCase, output
 		}
 	}
 }
+
+func TestDaemonStartupFailureWithReportingOffSendsNothing(t *testing.T) {
+	capture := captureTelemetry(t)
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.json")
+	if err := config.Save(path, configtest.Custom()); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{ConfigPath: path, StateDir: directory, Out: io.Discard, Err: io.Discard}
+	command := &cobra.Command{Use: telemetry.OperationDaemon}
+	command.SetContext(t.Context())
+	startDaemon := application.reporting(telemetry.OperationDaemon, func(*cobra.Command, []string) error {
+		return errPrivateFailure
+	})
+	if err := startDaemon(command, nil); !errors.Is(err, errPrivateFailure) {
+		t.Fatalf("result = %v", err)
+	}
+	if application.monitor != nil {
+		t.Fatal("reporting off opened a reporter")
+	}
+	if output := capture.output(); output != "" {
+		t.Fatalf("reporting off sent: %s", output)
+	}
+}

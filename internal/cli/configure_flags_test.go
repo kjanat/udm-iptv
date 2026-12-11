@@ -74,6 +74,14 @@ func distinctValue(flag *pflag.Flag) string {
 }
 
 // applyOneFlag sets a single flag and returns the resulting configuration.
+func defaultWithEveryReportingCategorySelected() config.Config {
+	value := config.Default()
+	value.Telemetry.Errors, value.Telemetry.Logs, value.Telemetry.Metrics = true, true, true
+	value.Telemetry.Tracing, value.Telemetry.Presets, value.Telemetry.NetworkIdentity = true, true, true
+
+	return value
+}
+
 func applyOneFlag(t *testing.T, name string) string {
 	t.Helper()
 	flags, command := boundConfigureFlags()
@@ -81,7 +89,7 @@ func applyOneFlag(t *testing.T, name string) string {
 	if err := command.Flags().Set(name, distinctValue(flag)); err != nil {
 		t.Fatalf("set --%s: %v", name, err)
 	}
-	value := config.Default()
+	value := defaultWithEveryReportingCategorySelected()
 	if err := flags.apply(command, &value); err != nil {
 		t.Fatalf("apply --%s: %v", name, err)
 	}
@@ -122,7 +130,7 @@ func TestConfigureIGMPVersionFollowsTheProxy(t *testing.T) {
 func TestConfigureOverridesWriteDistinctFields(t *testing.T) {
 	t.Parallel()
 	flags, _ := boundConfigureFlags()
-	value := config.Default()
+	value := defaultWithEveryReportingCategorySelected()
 	baseline, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
