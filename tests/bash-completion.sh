@@ -49,9 +49,13 @@ assert_contains "${upgrade}" --run
 assert_contains "${upgrade}" --force
 assert_contains "${upgrade}" --prerelease
 assert_contains "${upgrade}" --repository
-assert_contains "${upgrade}" --branch
+assert_excludes "${upgrade}" --branch
 assert_contains "${upgrade}" --token-file
 assert_contains "${upgrade}" --timeout
+assert_contains "${upgrade}" --sha256
+
+restore=$(complete_udm_iptv udm-iptv restore '')
+assert_contains "${restore}" --check
 
 version=$(complete_udm_iptv udm-iptv upgrade --version 4.3.0 '')
 assert_excludes "${version}" --latest

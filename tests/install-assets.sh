@@ -64,6 +64,19 @@ assert_eq "${got}" "udm-iptv_4.3.1_all.deb" "pick v4"
 got=$(release_deb_package v5.0.0-preview.1 "${v5_release}")
 assert_eq "${got}" "udm-iptv-arm64.deb" "pick v5"
 
+digest=$(printf 'a%.0s' 1 2 3 4 5 6 7 8)
+digest="${digest}${digest}${digest}${digest}${digest}${digest}${digest}${digest}"
+release_with_digest='{"assets":[
+  {"name":"unrelated.deb","digest":"sha256:wrong"},
+  {"name":"udm-iptv.deb","uploader":{"name":"builder"},"digest":"sha256:'"${digest}"'"}
+]}'
+got=$(printf '%s\n' "${release_with_digest}" | release_asset_digest udm-iptv.deb)
+assert_eq "${got}" "sha256:${digest}" "digest belongs to selected asset"
+if printf '%s\n' "${v4_release}" | release_asset_digest udm-iptv_4.3.1_all.deb >/dev/null 2>&1; then
+	echo "FAIL release without digest must fail closed" >&2
+	exit 1
+fi
+
 got=$(printf '%s\n' "${dbgsym}" | plausible_debs)
 assert_eq "${got}" "udm-iptv_4.3.1_all.deb" "drop dbgsym"
 
