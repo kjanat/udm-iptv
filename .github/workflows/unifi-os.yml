@@ -112,6 +112,8 @@ jobs:
         uses: $/.github/actions/unifi-os-container-logs
         with: { model: "${{ matrix.model }}" }
         background: true
+      - name: Load the legacy iptables NAT table into the runner kernel
+        run: sudo modprobe iptable_nat
       - run: ./test-install.sh "${MODEL}" udm-iptv_*.deb
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Stop following integration container logs
