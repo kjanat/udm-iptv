@@ -133,6 +133,10 @@ See [startup troubleshooting](docs/troubleshooting.md) for DHCP and VLAN failure
 
 [Provider profiles](docs/providers) supply editable defaults. [KPN specifications](docs/providers/kpn.md).
 
+Telia (LT) uses the `telialt` profile on VLAN 6.
+
+`wan.dhcpRoutes` accepts `no-default`, `allow-default`, `nat-destinations` and `none`.
+
 First setup suggests a provider from your address; confirm it.
 
 Saved settings remain unchanged until you accept the review.

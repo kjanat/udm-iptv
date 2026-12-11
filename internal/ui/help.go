@@ -67,6 +67,8 @@ Routes to specific networks only: accept the networks listed in the DHCP lease, 
 
 Also accept a route for all other destinations: accept that all-destinations route too, or use the lease's router address when no network list is supplied. Browsing and apps may then use the IPTV connection; whether that works depends on your provider and setup. This is not an extra feature or a faster connection.
 
+Route only the NAT destinations through the provider's router: when the lease supplies a router address and no network list, send only the NAT destinations of this configuration to that router. A network list in the lease is accepted as under the previous choice.
+
 Do not configure automatically: ignore the provider's routes. Use this only if access is configured elsewhere; otherwise the guide or replay may fail.
 
 Routes to specific networks only is the recommended default shared by the built-in profiles. This setting does not control IPv6 routes, block traffic or replace firewall rules.`},
