@@ -8,6 +8,7 @@ I do not share this data with ISPs, Ubiquiti, or anyone else. It stays in my Sen
 - You say yes by answering "Help improve udm-iptv?" with Yes in the setup wizard, or by running `udm-iptv configure set --telemetry=true`.
 - The answer is saved as `telemetry.consent` in the configuration file: `granted` or `declined`. Reporting runs only when `consent` is `granted` and `enabled` is `true`.
 - Debian installations, `configure set --profile`, imported 4.x configurations and firmware restores leave reporting off.
+- A 4.x user can answer ahead of the upgrade with one line in `/etc/udm-iptv.conf`. `IPTV_TELEMETRY="false"` saves `declined`. `IPTV_TELEMETRY="true"` saves `granted` and selects the same categories as a yes in the wizard. Any other value leaves the question unanswered.
 - An earlier v5 preview saved its configuration without a `consent` value. That file loads with reporting off, whatever its `enabled` value says. Answer the question again to turn reporting on.
 - A default configuration has every category off. A yes turns all six categories on when none is selected, and keeps your selection otherwise.
 - Existing opt-outs remain.

@@ -82,6 +82,43 @@ func TestMigratedConfigurationLeavesRemoteReportingOff(t *testing.T) {
 	}
 }
 
+func TestMigratedConfigurationHonoursReportingAnswerSetAheadOfTheUpgrade(t *testing.T) {
+	t.Parallel()
+	everyCategory := Telemetry{Consent: TelemetryConsentGranted, Enabled: true, Errors: true, Logs: true, Metrics: true, Tracing: true, Presets: true, NetworkIdentity: true, TraceRate: DefaultTraceRate}
+	if everyCategory != Default().Telemetry.WithRecordedReportingAnswer(true) {
+		t.Fatalf("a wizard yes selects %+v", Default().Telemetry.WithRecordedReportingAnswer(true))
+	}
+	for _, testCase := range []struct {
+		name           string
+		assignmentLine string
+		want           Telemetry
+	}{
+		{name: "false declines", assignmentLine: "IPTV_TELEMETRY=\"false\"\n", want: Telemetry{Consent: TelemetryConsentDeclined, TraceRate: DefaultTraceRate}},
+		{name: "true grants the wizard selection", assignmentLine: "IPTV_TELEMETRY=\"true\"\n", want: everyCategory},
+		{name: "absent line", assignmentLine: "", want: defaultTelemetry()},
+		{name: "other value", assignmentLine: "IPTV_TELEMETRY=\"yes\"\n", want: defaultTelemetry()},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "udm-iptv.conf")
+			shellConfiguration := "IPTV_WAN_INTERFACE=eth8\nIPTV_WAN_RANGES=213.75.0.0/16\n" + testCase.assignmentLine
+			if err := atomicfile.Write(path, []byte(shellConfiguration), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			value, found, err := ImportFirstLegacy([]string{filepath.Join(t.TempDir(), "absent.conf"), path})
+			if err != nil || !found {
+				t.Fatalf("found=%t err=%v", found, err)
+			}
+			if value.Telemetry != testCase.want {
+				t.Fatalf("telemetry = %+v, want %+v", value.Telemetry, testCase.want)
+			}
+			if value.Telemetry.RemoteReportingConsented() != (testCase.want.Consent == TelemetryConsentGranted) {
+				t.Fatalf("reporting consented = %t for %+v", value.Telemetry.RemoteReportingConsented(), value.Telemetry)
+			}
+		})
+	}
+}
+
 const savedConfigurationPrefix = `{"profile":"custom","wan":{"interface":"eth8","vlan":0,"vlanInterface":"iptv"},"lan":{"interfaces":["br0"]},"proxy":{"program":"improxy","igmpVersion":3},"telemetry":`
 
 func TestSavedTelemetryWithoutConsentRecordLoadsAsOff(t *testing.T) {

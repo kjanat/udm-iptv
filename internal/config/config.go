@@ -580,7 +580,7 @@ func applyLegacyWAN(value *Config, values map[string]string) {
 	}
 	value.WAN.VLANInterface = fallback(values["IPTV_WAN_VLAN_INTERFACE"], value.WAN.VLANInterface)
 	value.WAN.VLANMAC = values["IPTV_WAN_VLAN_MAC"]
-	disabled := values["IPTV_WAN_DHCP"] == "false"
+	disabled := values["IPTV_WAN_DHCP"] == legacyShellFalse
 	value.WAN.DHCP = !disabled && value.WAN.VLAN > 0
 	if value.WAN.DHCP {
 		value.WAN.DHCPOptions = strings.Fields(fallback(values["IPTV_WAN_DHCP_OPTIONS"], strings.Join(legacyDHCPOptions, " ")))
@@ -589,7 +589,7 @@ func applyLegacyWAN(value *Config, values map[string]string) {
 		value.WAN.StaticAddress = values["IPTV_WAN_STATIC_IP"]
 	}
 	value.WAN.DHCPRoutes = legacyRoutePolicy(*value, values["NO_GATEWAY"])
-	if value.WAN.DHCPRoutes == RoutesAllowDefault && values["IPTV_WAN_RANGES_GW_DEST"] == "true" {
+	if value.WAN.DHCPRoutes == RoutesAllowDefault && values["IPTV_WAN_RANGES_GW_DEST"] == legacyShellTrue {
 		value.WAN.DHCPRoutes = RoutesNATDestinations
 	}
 	value.WAN.NATDestinations = normalizeLegacyPrefixes(strings.Fields(values["IPTV_WAN_RANGES"]))
@@ -608,8 +608,8 @@ func applyLegacyProxy(value *Config, values map[string]string) {
 		value.Proxy.IGMPVersion = DefaultIGMPVersion
 	}
 	quickleave := values["IPTV_IGMPPROXY_DISABLE_QUICKLEAVE"]
-	value.Proxy.QuickLeave = quickleave == "false" || (quickleave == "" && value.Proxy.Program == legacyProxyProgram)
-	value.Proxy.Debug = values["IPTV_IGMPPROXY_DEBUG"] == "true"
+	value.Proxy.QuickLeave = quickleave == legacyShellFalse || (quickleave == "" && value.Proxy.Program == legacyProxyProgram)
+	value.Proxy.Debug = values["IPTV_IGMPPROXY_DEBUG"] == legacyShellTrue
 }
 
 // ImportLegacy converts the former shell configuration without executing it.
@@ -623,6 +623,7 @@ func ImportLegacy(path string) (Config, error) {
 		return Config{}, err
 	}
 	value := legacyBase()
+	value.Telemetry = telemetryWithLegacyReportingAnswer(value.Telemetry, values[legacyReportingAnswerKey])
 	applyLegacyWAN(&value, values)
 	applyLegacyProxy(&value, values)
 	legacyLANSources := unicastPrefixes(normalizeLegacyPrefixes(strings.Fields(values["IPTV_LAN_RANGES"])))
@@ -637,6 +638,23 @@ func ImportLegacy(path string) (Config, error) {
 	}
 
 	return value, value.validateProfile()
+}
+
+const (
+	legacyReportingAnswerKey = "IPTV_TELEMETRY"
+	legacyShellTrue          = "true"
+	legacyShellFalse         = "false"
+)
+
+func telemetryWithLegacyReportingAnswer(settings Telemetry, legacyReportingAnswer string) Telemetry {
+	switch legacyReportingAnswer {
+	case legacyShellTrue:
+		return settings.WithRecordedReportingAnswer(true)
+	case legacyShellFalse:
+		return settings.WithRecordedReportingAnswer(false)
+	default:
+		return settings
+	}
 }
 
 func parseLegacyAssignments(text string) (map[string]string, error) {
