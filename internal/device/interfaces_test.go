@@ -40,6 +40,7 @@ func TestWANHintsForBoard(t *testing.T) {
 	for board, want := range map[string][]string{
 		"UDM": {"eth4"}, "udmpro": {"eth8", "eth9"}, "UDMPROSE": {"eth8", "eth9"},
 		"UDR7": {"eth3", "eth4", "eth2"}, "UCGF": {"eth6", "eth4"},
+		"UCGINDUSTRIAL": {"eth4", "eth5"}, "ucgindustrial": {"eth4", "eth5"},
 	} {
 		if got := wanHints(board); !slices.Equal(got, want) {
 			t.Errorf("wanHints(%q) = %q, want %q", board, got, want)

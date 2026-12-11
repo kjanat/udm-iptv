@@ -312,21 +312,22 @@ const (
 )
 
 var wanByBoard = map[string][]string{
-	"UDM":       {wanEth4},
-	"UDR":       {wanEth4},
-	"UXGPRO":    {wanEth0, wanEth2},
-	"UDR7":      {wanEth3, wanEth4, wanEth2},
-	"UDW":       {wanEth18, wanEth19},
-	"UXG":       {wanEth1},
-	"UDRULT":    {wanEth4, wanEth3},
-	"UXGB":      {wanEth4, wanEth3},
-	"UCGMAX":    {wanEth4, wanEth3},
-	"UCGF":      {wanEth6, wanEth4},
-	"UDMPRO":    {wanEth8, wanEth9},
-	"UDMPROSE":  {wanEth8, wanEth9},
-	"UDMSE":     {wanEth8, wanEth9},
-	"UDMPROMAX": {wanEth8, wanEth9},
-	"UDMEA4C":   {wanEth8, wanEth9},
+	"UDM":           {wanEth4},
+	"UDR":           {wanEth4},
+	"UXGPRO":        {wanEth0, wanEth2},
+	"UDR7":          {wanEth3, wanEth4, wanEth2},
+	"UDW":           {wanEth18, wanEth19},
+	"UXG":           {wanEth1},
+	"UDRULT":        {wanEth4, wanEth3},
+	"UXGB":          {wanEth4, wanEth3},
+	"UCGMAX":        {wanEth4, wanEth3},
+	"UCGF":          {wanEth6, wanEth4},
+	"UCGINDUSTRIAL": {wanEth4, wanEth5},
+	"UDMPRO":        {wanEth8, wanEth9},
+	"UDMPROSE":      {wanEth8, wanEth9},
+	"UDMSE":         {wanEth8, wanEth9},
+	"UDMPROMAX":     {wanEth8, wanEth9},
+	"UDMEA4C":       {wanEth8, wanEth9},
 }
 
 func defaultRouteInterfaceFromSystem() string {
