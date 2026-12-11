@@ -18,6 +18,10 @@
       "name": "United Kingdom",
       "localName": "United Kingdom"
     },
+    "LT": {
+      "name": "Lithuania",
+      "localName": "Lietuva"
+    },
     "LU": {
       "name": "Luxembourg",
       "localName": "Lëtzebuerg"
@@ -186,6 +190,15 @@
         "AS2119",
         "AS197943",
         "AS200168"
+      ]
+    },
+    "telia": {
+      "name": "Telia",
+      "countries": [
+        "LT"
+      ],
+      "profiles": [
+        "telialt"
       ]
     },
     "tweak": {
@@ -387,6 +400,26 @@
       "sourceRanges": [
         "93.91.111.0/24",
         "148.122.7.125/32"
+      ]
+    },
+    "telialt": {
+      "name": "Telia Lietuva",
+      "wan": {
+        "vlan": 6,
+        "dhcp": true,
+        "dhcpOptions": [
+          "-O",
+          "staticroutes"
+        ],
+        "dhcpRoutes": "nat-destinations",
+        "natDestinations": [
+          "10.0.0.0/8",
+          "85.206.131.0/24"
+        ]
+      },
+      "sourceRanges": [
+        "10.0.0.0/8",
+        "85.206.131.0/24"
       ]
     },
     "tweak": {

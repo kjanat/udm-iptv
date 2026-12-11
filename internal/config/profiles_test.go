@@ -14,7 +14,7 @@ func TestEmbeddedProfilesParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"bt", "init7", "kpn", "magentatv", "meo", "posttv", "solcon", "swisscom", "telenor", "tweak", "vivo", "vivogvt"} {
+	for _, id := range []string{"bt", "init7", "kpn", "magentatv", "meo", "posttv", "solcon", "swisscom", "telenor", "telialt", "tweak", "vivo", "vivogvt"} {
 		if _, found := parsed.Profile(id); !found {
 			t.Errorf("profile %q missing", id)
 		}
@@ -273,5 +273,19 @@ func TestPostTVUsesTheSelectedWANPort(t *testing.T) {
 		if applied.WAN.Interface != want || applied.WAN.VLAN != 0 || applied.WAN.StaticAddress != "10.10.10.10/32" {
 			t.Errorf("PostTV on %s = %+v, want existing %s", currentWAN, applied.WAN, want)
 		}
+	}
+}
+
+func TestTeliaLithuaniaRoutesOnlyItsNATDestinations(t *testing.T) {
+	t.Parallel()
+	telia, found := ProfileByID("telialt")
+	if !found {
+		t.Fatal("the telialt profile is missing")
+	}
+	if telia.Config.WAN.VLAN != 6 || telia.Config.WAN.DHCPRoutes != RoutesNATDestinations {
+		t.Fatalf("vlan %d with dhcpRoutes %q", telia.Config.WAN.VLAN, telia.Config.WAN.DHCPRoutes)
+	}
+	if want := []string{"10.0.0.0/8", "85.206.131.0/24"}; !slices.Equal(telia.Config.WAN.NATDestinations, want) {
+		t.Fatalf("natDestinations = %q, want %q", telia.Config.WAN.NATDestinations, want)
 	}
 }
