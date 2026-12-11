@@ -200,6 +200,16 @@
             "patternErrorMessage": "One token per item: a single-letter flag such as -O or a plain value such as staticroutes."
           }
         },
+        "dhcpRoutes": {
+          "description": "Routes a DHCP lease may install. Omit it for no-default. Only with dhcp true.",
+          "markdownDescription": "Routes a DHCP lease may install. Omit it for `no-default`. Only with `dhcp: true`.\n\n`nat-destinations` routes `natDestinations` through the lease Router option when the lease carries no classless static routes.",
+          "enum": [
+            "no-default",
+            "allow-default",
+            "nat-destinations",
+            "none"
+          ]
+        },
         "interface": {
           "$ref": "#/$defs/interface",
           "description": "Physical port or PPP interface carrying IPTV. Omit it; the console detects the port and the user picks it in the wizard.",

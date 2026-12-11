@@ -236,7 +236,7 @@ func (f *configureFlags) bind(command *cobra.Command) {
 	flags.BoolVar(&f.dhcp, "dhcp", false, "obtain the IPTV address through DHCP")
 	flags.StringSliceVar(&f.dhcpOptions, "dhcp-option", nil, "argument passed to udhcpc; repeatable")
 	flags.StringVar(&f.staticAddress, "static-address", "", "static IPTV address in CIDR notation")
-	flags.StringVar(&f.dhcpRoutes, "dhcp-routes", "", "routes to accept from a lease: no-default, allow-default or none")
+	flags.StringVar(&f.dhcpRoutes, "dhcp-routes", "", "lease routes: no-default, allow-default, nat-destinations or none")
 	flags.StringSliceVar(&f.natDestinations, "nat-destination", nil, "destination prefix to masquerade; repeatable")
 	flags.StringSliceVar(&f.proxySources, "proxy-source", nil, "allowed multicast source prefix; repeatable")
 	flags.StringSliceVar(&f.lanInterfaces, "lan-interface", nil, "downstream LAN interface; repeatable")

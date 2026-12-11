@@ -578,3 +578,18 @@ func TestMLDVersionRange(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyRangesGatewayDestinationSelectsNATDestinationRoutes(t *testing.T) {
+	t.Parallel()
+	for flag, want := range map[string]RoutePolicy{
+		"IPTV_WAN_RANGES_GW_DEST=true\n":  RoutesNATDestinations,
+		"IPTV_WAN_RANGES_GW_DEST=false\n": RoutesAllowDefault,
+		"":                                RoutesAllowDefault,
+		"IPTV_WAN_RANGES_GW_DEST=true\nNO_GATEWAY=\"iptv\"\n": RoutesNone,
+	} {
+		value := importLegacyString(t, "IPTV_WAN_VLAN=6\nIPTV_WAN_RANGES=\"10.0.0.0/8 85.206.131.0/24\"\n"+flag)
+		if value.WAN.DHCPRoutes != want {
+			t.Errorf("dhcpRoutes = %q for %q, want %q", value.WAN.DHCPRoutes, flag, want)
+		}
+	}
+}

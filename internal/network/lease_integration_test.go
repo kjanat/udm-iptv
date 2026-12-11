@@ -46,7 +46,7 @@ func TestKernelLeaseRenewal(t *testing.T) {
 	}
 	invalid := lease
 	invalid.StaticRoutes = []string{"198.51.100.0/24", "192.0.2.1", "invalid"}
-	if err := ApplyLease(&invalid, previous, config.RoutesAllowDefault); err == nil {
+	if err := ApplyLease(&invalid, previous, LeaseRouting{Policy: config.RoutesAllowDefault}); err == nil {
 		t.Fatal("invalid option accepted")
 	}
 	checkLease(t, link, lease.Address, 1)
@@ -106,7 +106,7 @@ func enterPrivateNamespace(t *testing.T) {
 
 func mustApplyLease(t *testing.T, lease *Lease, previous Lease) {
 	t.Helper()
-	if err := ApplyLease(lease, previous, config.RoutesAllowDefault); err != nil {
+	if err := ApplyLease(lease, previous, LeaseRouting{Policy: config.RoutesAllowDefault}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -209,7 +209,7 @@ func TestKernelBorrowedFinalAddressPreservesForeignRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	deconfig := Lease{Action: "deconfig", Interface: lease.Interface}
-	if err := ApplyLease(&deconfig, lease, config.RoutesAllowDefault); !errors.Is(err, errBorrowedAddressInUse) {
+	if err := ApplyLease(&deconfig, lease, LeaseRouting{Policy: config.RoutesAllowDefault}); !errors.Is(err, errBorrowedAddressInUse) {
 		t.Fatalf("unsafe final address cleanup accepted: %v", err)
 	}
 	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{LinkIndex: link.Attrs().Index, Protocol: routeProtocolDHCP}, netlink.RT_FILTER_OIF|netlink.RT_FILTER_PROTOCOL)

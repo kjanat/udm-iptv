@@ -51,7 +51,7 @@ var (
 	errVLANMAC              = errors.New("VLAN MAC address must be a nonzero six-byte unicast Ethernet address")
 	errStaticAddress        = errors.New("static address must be an IPv4 CIDR address")
 	errDHCPWithStatic       = errors.New("DHCP and a static address are mutually exclusive")
-	errRoutePolicy          = errors.New("DHCP route policy must be no-default, allow-default or none")
+	errRoutePolicy          = errors.New("DHCP route policy must be no-default, allow-default, nat-destinations or none")
 	errInvalidLANInterface  = errors.New("invalid LAN interface")
 	errLANIsUplink          = errors.New("LAN interface is the IPTV uplink")
 	errInvalidNetworkPrefix = errors.New("invalid network prefix")
@@ -167,16 +167,22 @@ const (
 	// RoutesAllowDefault also installs a default route, whether the lease
 	// advertises it through RFC3442 or through the Router option.
 	RoutesAllowDefault RoutePolicy = "allow-default"
+	// RoutesNATDestinations behaves as RoutesAllowDefault, except that a lease
+	// with a Router option and no RFC3442 routes sends the configured NAT
+	// destinations through that router in place of a default route.
+	RoutesNATDestinations RoutePolicy = "nat-destinations"
 	// RoutesNone installs no route from a lease at all.
 	RoutesNone RoutePolicy = "none"
 )
 
 // AllowsDefault reports whether a lease may install a default route.
-func (policy RoutePolicy) AllowsDefault() bool { return policy == RoutesAllowDefault }
+func (policy RoutePolicy) AllowsDefault() bool {
+	return policy == RoutesAllowDefault || policy == RoutesNATDestinations
+}
 
 func (policy RoutePolicy) valid() bool {
 	switch policy {
-	case RoutesNoDefault, RoutesAllowDefault, RoutesNone:
+	case RoutesNoDefault, RoutesAllowDefault, RoutesNATDestinations, RoutesNone:
 		return true
 	default:
 		return false
@@ -548,6 +554,9 @@ func applyLegacyWAN(value *Config, values map[string]string) {
 		value.WAN.StaticAddress = values["IPTV_WAN_STATIC_IP"]
 	}
 	value.WAN.DHCPRoutes = legacyRoutePolicy(*value, values["NO_GATEWAY"])
+	if value.WAN.DHCPRoutes == RoutesAllowDefault && values["IPTV_WAN_RANGES_GW_DEST"] == "true" {
+		value.WAN.DHCPRoutes = RoutesNATDestinations
+	}
 	value.WAN.NATDestinations = normalizeLegacyPrefixes(strings.Fields(values["IPTV_WAN_RANGES"]))
 	value.WAN.StaticRoutes = normalizeLegacyPrefixes(strings.Fields(values["IPTV_STATIC_ROUTES"]))
 	value.LAN.Interfaces = strings.Fields(values["IPTV_LAN_INTERFACES"])

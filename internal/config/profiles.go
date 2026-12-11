@@ -106,12 +106,13 @@ type profileDefinition struct {
 }
 
 type profileWAN struct {
-	Interface       string   `json:"interface"`
-	VLAN            int      `json:"vlan"`
-	DHCP            bool     `json:"dhcp"`
-	DHCPOptions     []string `json:"dhcpOptions"`
-	StaticAddress   string   `json:"staticAddress"`
-	NATDestinations []string `json:"natDestinations"`
+	Interface       string      `json:"interface"`
+	VLAN            int         `json:"vlan"`
+	DHCP            bool        `json:"dhcp"`
+	DHCPOptions     []string    `json:"dhcpOptions"`
+	DHCPRoutes      RoutePolicy `json:"dhcpRoutes"`
+	StaticAddress   string      `json:"staticAddress"`
+	NATDestinations []string    `json:"natDestinations"`
 }
 
 var catalogSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
@@ -332,6 +333,9 @@ func (definition profileDefinition) resolve(id string) Profile {
 	base.WAN.VLAN = definition.WAN.VLAN
 	base.WAN.DHCP = definition.WAN.DHCP
 	base.WAN.DHCPOptions = definition.WAN.DHCPOptions
+	if definition.WAN.DHCPRoutes != "" {
+		base.WAN.DHCPRoutes = definition.WAN.DHCPRoutes
+	}
 	base.WAN.StaticAddress = definition.WAN.StaticAddress
 	base.WAN.NATDestinations = definition.WAN.NATDestinations
 	if definition.WAN.Interface != "" {

@@ -389,7 +389,7 @@ func splitCounters(spec []string) ([]string, uint64, uint64) {
 func natDestination(spec []string) string {
 	destination := optionValue(spec, "-d")
 	if destination == "" {
-		destination = "0.0.0.0/0"
+		destination = defaultRouteDestination
 	}
 
 	return canonicalPrefix(destination)
@@ -683,8 +683,26 @@ func dhcpOptions(environment []string) map[string]string {
 // ApplyLease reconciles the interface's address and routes with a DHCP lease
 // event. previous is the lease the hook recorded before this event, or the
 // zero Lease; on a borrowed link its address is the one this program may retire.
-func ApplyLease(lease *Lease, previous Lease, policy config.RoutePolicy) error {
-	return applyLeaseChange(lease, previous, policy, systemOperations())
+func ApplyLease(lease *Lease, previous Lease, routing LeaseRouting) error {
+	return applyLeaseChange(lease, previous, routing, systemOperations())
+}
+
+const defaultRouteDestination = "0.0.0.0/0"
+
+// LeaseRouting is the configured policy for the routes a lease may install.
+type LeaseRouting struct {
+	Policy config.RoutePolicy
+	// RouterOptionDestinations are the prefixes config.RoutesNATDestinations
+	// routes through the lease's Router option.
+	RouterOptionDestinations []string
+}
+
+func (routing LeaseRouting) routerOptionDestinations() []string {
+	if routing.Policy == config.RoutesNATDestinations && len(routing.RouterOptionDestinations) > 0 {
+		return routing.RouterOptionDestinations
+	}
+
+	return []string{defaultRouteDestination}
 }
 
 func systemOperations() leaseOperations {
@@ -708,7 +726,7 @@ type leaseOperations struct {
 	deleteRoute    func(*netlink.Route) error
 }
 
-func applyLeaseChange(lease *Lease, previous Lease, policy config.RoutePolicy, ops leaseOperations) error {
+func applyLeaseChange(lease *Lease, previous Lease, routing LeaseRouting, ops leaseOperations) error {
 	if previous.Interface != lease.Interface {
 		previous = Lease{}
 	}
@@ -729,7 +747,7 @@ func applyLeaseChange(lease *Lease, previous Lease, policy config.RoutePolicy, o
 		return err
 	}
 	// Validate every route before changing the working lease.
-	routes, err := leaseRoutes(*lease, link.Attrs().Index, prefixLength, policy)
+	routes, err := leaseRoutes(*lease, link.Attrs().Index, prefixLength, routing)
 	if err != nil {
 		return fmt.Errorf("validate DHCP routes: %w", err)
 	}
@@ -828,24 +846,27 @@ func addStaticRoutes(add func(destination, gateway string, priority int) error, 
 	return nil
 }
 
-// addRouterRoutes adds a default route per advertised router, preferring a
-// host route over an off-subnet router before the default route itself.
-func addRouterRoutes(add func(destination, gateway string, priority int) error, routers []string, prefixLength, metric int) error {
-	for index, gateway := range routers {
+// addRouterRoutes adds a route to every destination per advertised router,
+// preferring a host route over an off-subnet router before those routes.
+func addRouterRoutes(add func(destination, gateway string, priority int) error, routers, destinations []string, prefixLength, metric int) error {
+	for routerIndex, gateway := range routers {
 		if prefixLength == ipv4HostBits {
 			if err := add(gateway+"/32", "0.0.0.0", metric); err != nil {
 				return err
 			}
 		}
-		if err := add("0.0.0.0/0", gateway, metric+index); err != nil {
-			return err
+		for destinationIndex, destination := range destinations {
+			if err := add(destination, gateway, metric+routerIndex*len(destinations)+destinationIndex); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
 }
 
-func leaseRoutes(lease Lease, linkIndex, prefixLength int, policy config.RoutePolicy) ([]netlink.Route, error) {
+func leaseRoutes(lease Lease, linkIndex, prefixLength int, routing LeaseRouting) ([]netlink.Route, error) {
+	policy := routing.Policy
 	if policy == config.RoutesNone {
 		return nil, nil
 	}
@@ -873,7 +894,7 @@ func leaseRoutes(lease Lease, linkIndex, prefixLength int, policy config.RoutePo
 		return routes, nil
 	}
 	if policy.AllowsDefault() {
-		if err := addRouterRoutes(add, lease.Routers, prefixLength, metric); err != nil {
+		if err := addRouterRoutes(add, lease.Routers, routing.routerOptionDestinations(), prefixLength, metric); err != nil {
 			return nil, err
 		}
 	}

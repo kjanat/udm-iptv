@@ -534,6 +534,7 @@ func uplinkPages(value *config.Config, note string, fields *formValues) []*page 
 				Options(
 					huh.NewOption("Routes to specific networks only (recommended)", config.RoutesNoDefault),
 					huh.NewOption("Also accept a route for all other destinations", config.RoutesAllowDefault),
+					huh.NewOption("Route only the NAT destinations through the provider's router", config.RoutesNATDestinations),
 					huh.NewOption("Do not configure automatically (already set up separately)", config.RoutesNone),
 				).Value(&value.WAN.DHCPRoutes),
 		).title("DHCP options").hide(func() bool { return !value.WAN.DHCP }),

@@ -67,9 +67,9 @@ func (application *Application) runDHCPHook(ctx context.Context, action string, 
 	if action == "leasefail" || action == "nak" {
 		return application.dhcpRetryWarning(ctx, action)
 	}
-	policy := fallback
+	routing := network.LeaseRouting{Policy: fallback}
 	if value, err := config.Load(application.ConfigPath); err == nil {
-		policy = value.WAN.DHCPRoutes
+		routing = network.LeaseRouting{Policy: value.WAN.DHCPRoutes, RouterOptionDestinations: value.WAN.NATDestinations}
 	}
 	lease, err := network.LeaseFromEnvironment(action)
 	if err != nil {
@@ -80,13 +80,13 @@ func (application *Application) runDHCPHook(ctx context.Context, action string, 
 		previous = state.Lease
 	}
 
-	return applyDHCPHook(action, &lease, previous, owner, policy)
+	return applyDHCPHook(action, &lease, previous, owner, routing)
 }
 
-func applyDHCPHook(action string, lease *network.Lease, previous network.Lease, owner string, policy config.RoutePolicy) error {
+func applyDHCPHook(action string, lease *network.Lease, previous network.Lease, owner string, routing network.LeaseRouting) error {
 	switch action {
 	case "deconfig":
-		applied := network.ApplyLease(lease, previous, policy)
+		applied := network.ApplyLease(lease, previous, routing)
 		if applied != nil {
 			// Retain ownership for a later retry when cleanup was only partial.
 			previous.ManagedRoutes = lease.ManagedRoutes
@@ -99,7 +99,7 @@ func applyDHCPHook(action string, lease *network.Lease, previous network.Lease, 
 
 		return nil
 	case "bound", "renew":
-		applied := network.ApplyLease(lease, previous, policy)
+		applied := network.ApplyLease(lease, previous, routing)
 
 		return errors.Join(applied, service.WriteLeaseState(*lease, owner, applied))
 	default:

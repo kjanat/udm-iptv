@@ -144,7 +144,7 @@ func obsoleteLeaseRoutes(linkIndex int, current, desired []netlink.Route) []netl
 }
 
 func leaseRouteKey(route netlink.Route) string {
-	destination := "0.0.0.0/0"
+	destination := defaultRouteDestination
 	if route.Dst != nil {
 		destination = (&net.IPNet{IP: route.Dst.IP.Mask(route.Dst.Mask), Mask: route.Dst.Mask}).String()
 	}
