@@ -168,8 +168,8 @@ const (
 	// advertises it through RFC3442 or through the Router option.
 	RoutesAllowDefault RoutePolicy = "allow-default"
 	// RoutesNATDestinations behaves as RoutesAllowDefault, except that a lease
-	// with a Router option and no RFC3442 routes sends the configured NAT
-	// destinations through that router in place of a default route.
+	// with a Router option and no RFC3442 routes sends only the configured NAT
+	// destinations through that router.
 	RoutesNATDestinations RoutePolicy = "nat-destinations"
 	// RoutesNone installs no route from a lease at all.
 	RoutesNone RoutePolicy = "none"

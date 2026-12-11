@@ -324,7 +324,7 @@ func routePolicyCases() []routePolicyCase {
 func natDestinationRoutePolicyCases() []routePolicyCase {
 	return []routePolicyCase{
 		{
-			name:            "configured destinations leave the router default alone under allow-default",
+			name:            "allow-default installs the router default beside configured destinations",
 			prefixLength:    24,
 			policy:          config.RoutesAllowDefault,
 			natDestinations: []string{"198.18.0.0/15", "203.0.113.0/24"},
