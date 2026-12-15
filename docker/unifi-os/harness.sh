@@ -66,6 +66,7 @@ if [ -n "${UDM_IPTV_TEST_LOCK_SECONDS:-}" ]; then
 	printf '%s\n' \
 		'[Unit]' 'Description=IPTV test package-manager activity' \
 		'DefaultDependencies=no' 'Before=udm-iptv-restore.service' \
+		'ConditionPathExists=!/usr/lib/udm-iptv/udm-iptvd' \
 		"Before=${test_target}" \
 		'[Service]' 'Type=notify' 'NotifyAccess=all' \
 		"ExecStart=/bin/sh /fixtures.sh lock ${UDM_IPTV_TEST_LOCK_SECONDS}" \
@@ -73,6 +74,10 @@ if [ -n "${UDM_IPTV_TEST_LOCK_SECONDS:-}" ]; then
 	ln -sf /run/systemd/system/udm-iptv-test-lock.service \
 		"/run/systemd/system/${test_target}.requires/udm-iptv-test-lock.service"
 fi
+
+mkdir -p /run/systemd/system/udm-iptv-restore.service.d
+printf '%s\n' '[Service]' 'ExecStartPre=/bin/sh /fixtures.sh recovery-sandbox' \
+	>/run/systemd/system/udm-iptv-restore.service.d/security-check.conf
 
 # The extracted root cannot reach the hardware-dependent multi-user target.
 # Pull the enabled package service and persistent /etc units into the small test

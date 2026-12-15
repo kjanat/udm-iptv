@@ -73,7 +73,7 @@ _udm_iptv() {
 					mapfile -t COMPREPLY < <(compgen -W 'latest' -- "${current}" || true)
 					return
 					;;
-				--version | --repository | --branch | --pr | --timeout)
+				--version | --repository | --pr | --timeout | --sha256)
 					return
 					;;
 				*) ;;
@@ -85,9 +85,9 @@ _udm_iptv() {
 			_udm_iptv_seen --force || options+=(--force)
 			_udm_iptv_seen --prerelease || options+=(--prerelease)
 			_udm_iptv_seen --repository || options+=(--repository)
-			_udm_iptv_seen --branch || options+=(--branch)
 			_udm_iptv_seen --token-file || options+=(--token-file)
 			_udm_iptv_seen --timeout || options+=(--timeout)
+			_udm_iptv_seen --sha256 || options+=(--sha256)
 
 			for option in --latest --version --package --pr --run; do
 				if _udm_iptv_seen "${option}"; then
@@ -98,6 +98,9 @@ _udm_iptv() {
 			if [[ ${source_selected} == false ]]; then
 				options+=(--latest --version --package --pr --run)
 			fi
+			;;
+		restore)
+			_udm_iptv_seen --check || options+=(--check)
 			;;
 		uninstall)
 			if ! _udm_iptv_seen -h && ! _udm_iptv_seen --help; then
