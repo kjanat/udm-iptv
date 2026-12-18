@@ -147,6 +147,7 @@ The installation process supports various pre-defined configuration profiles for
 |   Vivo SP |   BR    | Yes - Tested with GPON TP-Link TX-6610                                                                              |
 |  Vivo GVT |   BR    | Yes - [Manual configuration necessary](https://github.com/fabianishere/udm-iptv/issues/167#issuecomment-1244797462) |
 |   Telenor |   NO    | Yes                                                                                                                 |
+|     Telia |   LT    | Yes - Tested with UCG-Industrial                                                                                    |
 |    PostTV |   LU    | [Manual configuration necessary](https://github.com/fabianishere/udm-iptv/discussions/86#discussioncomment-2345968) |
 
 If your ISP is not supported, you may select the *Custom* profile, which allows you manually configure the package to your needs. We appreciate if you share the configuration so others can also benefit. See the [profiles](profiles) directory for examples of existing configuration profiles.
@@ -158,7 +159,7 @@ The installer reads the following environment variables:
 
 | Variable                 | Description                                                                            |
 | ------------------------ | -------------------------------------------------------------------------------------- |
-| UDM_IPTV_VERSION         | Release to install (default `4.3.2`)                                                   |
+| UDM_IPTV_VERSION         | Release to install (default `4.4.0`)                                                   |
 | UDM_IPTV_REPOSITORY      | Repository to install from (default `kjanat/udm-iptv`)                                 |
 | UDM_IPTV_PACKAGE         | Package to install, as a URL or a path on the device                                   |
 | UDM_IPTV_STATE_DIR       | Directory to save the answers, configuration and package in (default `/data/udm-iptv`) |
@@ -239,6 +240,7 @@ See below for a reference of the available options to configure:
 | IPTV_WAN_VLAN                     | ID of VLAN which carries IPTV traffic (use 0 if no VLAN is used)                                                                                                      |
 | IPTV_WAN_DHCP                     | Boolean to indicate whether DHCP is enabled on the IPTV WAN (VLAN) interface                                                                                          |
 | IPTV_WAN_DHCP_OPTIONS             | [DHCP options](https://busybox.net/downloads/BusyBox.html#udhcpc) to send when requesting an IP address                                                               |
+| IPTV_WAN_RANGES_GW_DEST           | Boolean to route only IPTV_WAN_RANGES via the DHCP Router option instead of a default route (ignored when DHCP sends static routes)                                   |
 | IPTV_WAN_STATIC_IP                | Static IP address to assign to the IPTV WAN (VLAN) interface (if DHCP is disabled)                                                                                    |
 | IPTV_WAN_MAC                      | Custom MAC address to assign to the IPTV WAN VLAN interface                                                                                                           |
 | IPTV_LAN_INTERFACES               | Interfaces on which IPTV should be made available                                                                                                                     |
@@ -258,7 +260,7 @@ udm-iptv upgrade
 By default this resolves and installs the latest published release. The command also accepts an explicit release, package, pull request or workflow run:
 
 ```sh
-udm-iptv upgrade --version 4.3.2
+udm-iptv upgrade --version 4.4.0
 udm-iptv upgrade --prerelease
 udm-iptv upgrade --package /data/udm-iptv/udm-iptv.deb
 udm-iptv upgrade --pr kjanat/udm-iptv#123 --token-file /tmp/.ghtok
