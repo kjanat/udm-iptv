@@ -114,6 +114,34 @@ jobs:
         background: true
       - name: Load the legacy iptables NAT table into the runner kernel
         run: sudo modprobe iptable_nat
+      - name: Download the newest older release to upgrade from
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          current=$(dpkg-deb -f udm-iptv_*.deb Version)
+          tags=$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName')
+          previous=""
+          while IFS= read -r tag; do
+            version=${tag#v}
+            [[ ${version%%.*} == "${current%%.*}" ]] || continue
+            dpkg --compare-versions "${version}" lt "${current}" || continue
+            if [[ -z ${previous} ]] || dpkg --compare-versions "${version}" gt "${previous}"; then
+              previous=${version}
+            fi
+          done <<< "${tags}"
+          if [[ -z ${previous} ]]; then
+            echo "no published ${current%%.*}.x release older than ${current}"
+            exit 0
+          fi
+          dir="${RUNNER_TEMP}/previous-release"
+          gh release download "v${previous}" --repo "${GITHUB_REPOSITORY}" --pattern 'udm-iptv_*.deb' --dir "${dir}"
+          old_package=$(find "${dir}" -name 'udm-iptv_*.deb')
+          [[ $(dpkg-deb -f "${old_package}" Version) == "${previous}" ]]
+          {
+            echo "OLD_PACKAGE=${old_package}"
+            echo "OLD_PACKAGE_VERSION=${previous}"
+            echo "CURRENT_PACKAGE_VERSION=${current}"
+          } >> "${GITHUB_ENV}"
+          echo "package upgrade source=v${previous}"
       - run: ./test-install.sh "${MODEL}" udm-iptv_*.deb
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Stop following integration container logs
