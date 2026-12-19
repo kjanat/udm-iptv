@@ -215,6 +215,141 @@ func TestStaticRunOnItsOwnVLANRetiresStrayAddressesAndStops(t *testing.T) {
 	assertReleased(t, target)
 }
 
+const (
+	staticReconcilerHelperMarker = "process-static-reconciler"
+	staticReconcilerTrigger      = "UDM_IPTV_TEST_RECONCILER_TRIGGER"
+	staticReconcilerResult       = "RECONCILER_RESULT "
+	staticReconcilerAdopted      = "adopted"
+	triggerForeignAddressAdded   = "foreign address added"
+	triggerStaticAddressDeleted  = "static address deleted"
+	reconcilerStaticAddress      = "10.20.30.2/24"
+	reconcilerFirmwareAddress    = "192.0.2.50/24"
+	reconcilerConfiguredRoute    = "198.51.100.0/24"
+)
+
+func TestStaticReconcilerHelper(t *testing.T) {
+	if os.Args[len(os.Args)-1] != staticReconcilerHelperMarker {
+		return
+	}
+	link, err := netlink.LinkByName("wan-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := config.Config{WAN: config.WAN{Interface: "wan-test", StaticAddress: reconcilerStaticAddress, StaticRoutes: []string{reconcilerConfiguredRoute}}}
+	addressing, err := value.WAN.Addressing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := loadStaticRecord(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	application := &Daemon{StateDir: os.Getenv("UDM_IPTV_STATE_DIR")}
+	failures, err := application.startStaticReconciler(t.Context(), value, addressing, claimedNetwork{link: link, static: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	causeAddressEvent(t, link, os.Getenv(staticReconcilerTrigger))
+	_, _ = fmt.Fprintf(os.Stdout, "%s%s\n", staticReconcilerResult, waitAdoptionOrFailure(t, link, failures))
+	os.Exit(0)
+}
+
+func causeAddressEvent(t *testing.T, link netlink.Link, trigger string) {
+	t.Helper()
+	switch trigger {
+	case triggerForeignAddressAdded:
+		if err := netlink.AddrAdd(link, mustAddress(t, reconcilerFirmwareAddress)); err != nil {
+			t.Fatal(err)
+		}
+	case triggerStaticAddressDeleted:
+		if err := netlink.AddrDel(link, mustAddress(t, reconcilerStaticAddress)); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown address event trigger %q", trigger)
+	}
+}
+
+func waitAdoptionOrFailure(t *testing.T, link netlink.Link, failures <-chan error) string {
+	t.Helper()
+	deadline := time.After(daemonWait)
+	for {
+		select {
+		case failure := <-failures:
+			return failure.Error()
+		case <-deadline:
+			return "the reconciler neither adopted the route nor failed"
+		case <-time.After(20 * time.Millisecond):
+		}
+		routes, err := netlink.RouteList(link, netlink.FAMILY_V4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(routes, func(route netlink.Route) bool {
+			return route.Dst != nil && route.Dst.String() == reconcilerConfiguredRoute && route.Protocol == netlink.RouteProtocol(200)
+		}) {
+			return staticReconcilerAdopted
+		}
+	}
+}
+
+func prepareUplinkWithAnUnmarkedRoute(t *testing.T, trigger string) {
+	t.Helper()
+	uplink := addUpLink(t, "wan-test")
+	if trigger == triggerStaticAddressDeleted {
+		for _, address := range []string{reconcilerFirmwareAddress, reconcilerStaticAddress} {
+			if err := netlink.AddrAdd(uplink, mustAddress(t, address)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unmarked := onLinkRoute(t, uplink, reconcilerConfiguredRoute)
+	unmarked.Protocol = unix.RTPROT_BOOT
+	if err := netlink.RouteAdd(&unmarked); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runStaticReconcilerHelper(t *testing.T, stateDir, trigger string) string {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStaticReconcilerHelper$", "--", staticReconcilerHelperMarker)
+	command.Env = append(os.Environ(), "UDM_IPTV_STATE_DIR="+stateDir, staticReconcilerTrigger+"="+trigger)
+	output, err := command.CombinedOutput()
+	for line := range strings.Lines(string(output)) {
+		if result, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), staticReconcilerResult); ok {
+			return result
+		}
+	}
+	t.Fatalf("reconciler helper reported no result (%v)\n%s", err, output)
+
+	return ""
+}
+
+func TestStaticReconcilerAdoptsUnmarkedRoutesBeforeTheFirstStartWritesItsMarker(t *testing.T) {
+	for _, trigger := range []string{triggerForeignAddressAdded, triggerStaticAddressDeleted} {
+		t.Run(trigger, func(t *testing.T) {
+			enterPrivateRuntime(t)
+			prepareUplinkWithAnUnmarkedRoute(t, trigger)
+			if result := runStaticReconcilerHelper(t, t.TempDir(), trigger); result != staticReconcilerAdopted {
+				t.Fatalf("reconciler before the first start's marker: %s", result)
+			}
+		})
+	}
+}
+
+func TestStaticReconcilerRefusesUnmarkedRoutesAfterTheFirstStartWroteItsMarker(t *testing.T) {
+	enterPrivateRuntime(t)
+	prepareUplinkWithAnUnmarkedRoute(t, triggerForeignAddressAdded)
+	stateDir := t.TempDir()
+	if err := atomicfile.Write(filepath.Join(stateDir, network.StaticRoutesOwnedFile), []byte{}, filemode.PrivateFile); err != nil {
+		t.Fatal(err)
+	}
+	result := runStaticReconcilerHelper(t, stateDir, triggerForeignAddressAdded)
+	if !strings.Contains(result, "configured route collides with a route this program did not install") {
+		t.Fatalf("reconciler after the first start's marker: %s", result)
+	}
+}
+
 func waitAddresses(t *testing.T, link netlink.Link, want []string) {
 	t.Helper()
 	deadline := time.Now().Add(daemonWait)

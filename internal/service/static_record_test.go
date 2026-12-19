@@ -158,7 +158,7 @@ func TestStaticReapplicationFollowsTheAddressUpdate(t *testing.T) {
 		"other address deleted":       {value, netlink.AddrUpdate{LinkIndex: 8, LinkAddress: other}, false},
 		"address added on other link": {value, netlink.AddrUpdate{NewAddr: true, LinkIndex: 9, LinkAddress: other}, false},
 	} {
-		if got := staticReapplication(test.value, addressing, link, test.update) != nil; got != test.want {
+		if got := staticReapplication(test.value, addressing, link, false, test.update) != nil; got != test.want {
 			t.Errorf("%s: reapplies %t, want %t", name, got, test.want)
 		}
 	}

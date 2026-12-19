@@ -447,7 +447,7 @@ func (application *Daemon) startConnection(ctx context.Context, value config.Con
 	var staticFailure <-chan error
 	if addressing.Static().IsValid() || len(value.WAN.StaticRoutes) > 0 {
 		var err error
-		staticFailure, err = startStaticReconciler(ctx, value, addressing, claimed)
+		staticFailure, err = application.startStaticReconciler(ctx, value, addressing, claimed)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -496,7 +496,7 @@ func (application *Daemon) startDHCPConnection(ctx context.Context, value config
 	if len(value.WAN.StaticRoutes) == 0 {
 		return dhcp, lost, nil
 	}
-	routes, err := startStaticReconciler(ctx, value, addressing, claimed)
+	routes, err := application.startStaticReconciler(ctx, value, addressing, claimed)
 	if err != nil {
 		return dhcp, lost, err
 	}
@@ -543,7 +543,7 @@ func (application *Daemon) firstStart(name string) (bool, func() error) {
 	}
 }
 
-func startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
+func (application *Daemon) startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
 	failures := make(chan error, 1)
 	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
 	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
@@ -551,7 +551,7 @@ func startStaticReconciler(ctx context.Context, value config.Config, addressing 
 	if err != nil {
 		return nil, fmt.Errorf("subscribe to address changes: %w", err)
 	}
-	go restoreStaticNetwork(ctx, value, addressing, claimed, updates, failures)
+	go application.restoreStaticNetwork(ctx, value, addressing, claimed, updates, failures)
 
 	return failures, nil
 }
@@ -569,7 +569,7 @@ func reportFailure(failures chan<- error, cause error) {
 // to the link. Linux removes a link's routes with its last IPv4 address and
 // leaves them out when an address returns. Replacing an address reports it
 // as added, so an added address reapplies only the routes.
-func restoreStaticNetwork(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork, updates <-chan netlink.AddrUpdate, failures chan<- error) {
+func (application *Daemon) restoreStaticNetwork(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork, updates <-chan netlink.AddrUpdate, failures chan<- error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -582,7 +582,8 @@ func restoreStaticNetwork(ctx context.Context, value config.Config, addressing c
 
 				return
 			}
-			apply := staticReapplication(value, addressing, claimed.link, update)
+			adoptUntilTheFirstStartWritesItsMarker, _ := application.staticRouteAdoption()
+			apply := staticReapplication(value, addressing, claimed.link, adoptUntilTheFirstStartWritesItsMarker, update)
 			if apply == nil {
 				continue
 			}
@@ -612,16 +613,16 @@ func staticAddressDeleted(prefix netip.Prefix, linkIndex int, update netlink.Add
 }
 
 // staticReapplication returns the change an address update calls for, or nil.
-func staticReapplication(value config.Config, addressing config.Addressing, link netlink.Link, update netlink.AddrUpdate) func(*network.StaticOwnership) error {
+func staticReapplication(value config.Config, addressing config.Addressing, link netlink.Link, adopt bool, update netlink.AddrUpdate) func(*network.StaticOwnership) error {
 	index := link.Attrs().Index
 	switch {
 	case staticAddressDeleted(addressing.Static(), index, update):
 		return func(ownership *network.StaticOwnership) error {
-			return network.ApplyStatic(value, addressing, link, false, ownership)
+			return network.ApplyStatic(value, addressing, link, adopt, ownership)
 		}
 	case addressAdded(index, update) && len(value.WAN.StaticRoutes) > 0:
 		return func(ownership *network.StaticOwnership) error {
-			return network.ApplyStaticRoutes(value, link, false, ownership)
+			return network.ApplyStaticRoutes(value, link, adopt, ownership)
 		}
 	default:
 		return nil
