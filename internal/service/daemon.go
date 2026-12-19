@@ -384,14 +384,16 @@ func (application *Daemon) proxyCommand(ctx context.Context, value config.Config
 	}
 	proxy := exec.CommandContext(ctx, binary, arguments...)
 	proxyLog := application.Monitor.LineWriter(ctx, "proxy")
-	out := io.MultiWriter(application.space.filter(application.Out), proxyLog)
-	proxy.Stderr = io.MultiWriter(application.space.filter(application.Err), proxyLog)
+	stdout, stderr := application.space.filter(application.Out), application.space.filter(application.Err)
+	out := io.MultiWriter(stdout, proxyLog)
+	proxy.Stderr = io.MultiWriter(stderr, proxyLog)
 	output, err := attachTerminal(proxy, out)
 	if err != nil {
 		_, _ = fmt.Fprintf(application.Err, "%s output through a pipe: %v\n", value.Proxy.Program, err)
 		proxy.Stdout = out
 		output = &processOutput{}
 	}
+	output.flush = func() { flushLines(stdout, stderr) }
 	proxy.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	configureGracefulStop(proxy)
 

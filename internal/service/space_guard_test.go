@@ -217,3 +217,27 @@ func TestIsProxyProblemCoversIgmpproxyWording(t *testing.T) {
 		}
 	}
 }
+
+func TestLineFilterRelaysTheLastUnterminatedLine(t *testing.T) {
+	t.Parallel()
+	var relayed bytes.Buffer
+	guard := newTestGuard(&fakeSpace{}, &bytes.Buffer{})
+	writer := guard.filter(&relayed)
+	if _, err := writer.Write([]byte("INFO[a@1]: started\nfatal: xyz")); err != nil {
+		t.Fatal(err)
+	}
+	flushLines(writer, &relayed)
+	if relayed.String() != "INFO[a@1]: started\nfatal: xyz" {
+		t.Fatalf("relayed after exit: %q", relayed.String())
+	}
+	flushLines(writer)
+	guard.low.Store(true)
+	relayed.Reset()
+	if _, err := writer.Write([]byte("DEBUG[b@2]: chatter")); err != nil {
+		t.Fatal(err)
+	}
+	flushLines(writer)
+	if relayed.Len() != 0 {
+		t.Fatalf("a dropped line was flushed while space is low: %q", relayed.String())
+	}
+}

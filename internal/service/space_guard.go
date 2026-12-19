@@ -279,3 +279,28 @@ func (filter *lineFilter) Write(data []byte) (int, error) {
 
 	return len(data), nil
 }
+
+// Flush judges and relays the unterminated line a stopped process left.
+func (filter *lineFilter) Flush() error {
+	filter.mu.Lock()
+	defer filter.mu.Unlock()
+	line := filter.pending
+	filter.pending = nil
+	if len(line) == 0 || !filter.keep(line) {
+		return nil
+	}
+	if _, err := filter.next.Write(line); err != nil {
+		return fmt.Errorf("relay proxy output: %w", err)
+	}
+
+	return nil
+}
+
+// flushLines relays the line that each spaceGuard.filter writer still holds.
+func flushLines(writers ...io.Writer) {
+	for _, writer := range writers {
+		if filter, ok := writer.(*lineFilter); ok {
+			_ = filter.Flush()
+		}
+	}
+}
