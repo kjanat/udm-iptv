@@ -196,17 +196,18 @@ func assertPrivacyFilters(t *testing.T, options sentry.ClientOptions) {
 func TestEnvironmentFor(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
-		"5.0.0-preview.1": envPreview,
-		"5.0.0-rc.1":      envPreview,
-		"4.3.1":           envProduction,
-		"dev":             envDevelopment,
-		"":                envDevelopment,
-		"0.0.0-SNAPSHOT":  envDevelopment,
-		"5.0.0-next":      envDevelopment,
-		"5.0.0-arch1":     envProduction,
-		"5.0.0-source":    envProduction,
-		"5.0.0-rc1":       envPreview,
-		"5.0.0-beta.2+b1": envPreview,
+		"5.0.0-preview.1":                   envPreview,
+		"5.0.0-rc.1":                        envPreview,
+		"4.3.1":                             envProduction,
+		"dev":                               envDevelopment,
+		"":                                  envDevelopment,
+		"0.0.0-SNAPSHOT":                    envDevelopment,
+		"5.0.0-preview.13.snapshot-1255bd0": envDevelopment,
+		"5.0.0-next":                        envDevelopment,
+		"5.0.0-arch1":                       envProduction,
+		"5.0.0-source":                      envProduction,
+		"5.0.0-rc1":                         envPreview,
+		"5.0.0-beta.2+b1":                   envPreview,
 	}
 	for version, want := range cases {
 		if got := environmentFor(version); got != want {

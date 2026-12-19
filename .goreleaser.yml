@@ -58,7 +58,8 @@ nfpms:
         templates: ./packaging/deb/templates
       fields: { Bugs: https://github.com/kjanat/udm-iptv/issues }
 
-snapshot: { version_template: "{{ incpatch .Version }}-SNAPSHOT-{{ .ShortCommit }}" }
+snapshot:
+  version_template: "{{ if .Prerelease }}{{ .Version }}.snapshot-{{ .ShortCommit }}{{ else }}{{ incpatch .Version }}-SNAPSHOT-{{ .ShortCommit }}{{ end }}"
 checksum: { name_template: SHA256SUMS }
 changelog: { disable: true }
 release: { draft: true, name_template: "{{ .ProjectName }} {{ .Tag }}" }

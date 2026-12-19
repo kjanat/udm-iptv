@@ -487,6 +487,8 @@ func TestPlanUpgradeRefusesADowngrade(t *testing.T) {
 		"forced":                               {"5.0.0-preview.5", "4.3.1", installed, true, false},
 		"the release a preview leads to":       {"5.0.0-preview.5", "5.0.0", installed, false, false},
 		"a newer preview":                      {"5.0.0-preview.5", "5.0.0-preview.6", installed, false, false},
+		"the preview a snapshot builds on":     {"5.0.0-preview.5.snapshot-1255bd0", "5.0.0-preview.5", installed, false, true},
+		"the preview after a snapshot":         {"5.0.0-preview.5.snapshot-1255bd0", "5.0.0-preview.6", installed, false, false},
 		"a dev build has no order":             {"dev", "4.3.1", installer.PackageRecord{}, false, false},
 		"a tag without a version has no order": {"5.0.0", "nightly", installer.PackageRecord{}, false, false},
 	} {
