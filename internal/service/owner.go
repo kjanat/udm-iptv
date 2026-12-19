@@ -59,13 +59,17 @@ func lockDaemon(dir string) (func() error, error) {
 		return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err), closeErr)
 	}
 
+	return unlockFlockThenCloseDescriptor(file, fd, path), nil
+}
+
+func unlockFlockThenCloseDescriptor(file *os.File, fd int, path string) func() error {
 	return func() error {
 		if err := unix.Flock(fd, unix.LOCK_UN); err != nil {
 			return errors.Join(fmt.Errorf("unlock %s: %w", path, err), file.Close())
 		}
 
 		return file.Close()
-	}, nil
+	}
 }
 
 func describeHolder(dir string) error {
@@ -134,7 +138,7 @@ func lockOwnerFile(dir string, openFlags, operation int) (func() error, error) {
 		return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err), file.Close())
 	}
 
-	return file.Close, nil
+	return unlockFlockThenCloseDescriptor(file, fd, path), nil
 }
 
 // ReadOwner reads the record of the daemon run that holds the IPTV network.

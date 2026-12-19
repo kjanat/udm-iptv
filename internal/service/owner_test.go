@@ -288,6 +288,60 @@ func TestOwnerFileWriteFailureReleasesTheOwnerLock(t *testing.T) {
 	}
 }
 
+func TestOwnerLockReleaseFreesTheLockWhileAForkedChildStillSharesTheDescriptor(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	unlock, err := lockOwnerFileExclusively(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forkedChildDescriptorCopy := duplicateHeldOwnerLockDescriptor(t, dir)
+	defer func() {
+		if err := forkedChildDescriptorCopy.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	relock, err := lockOwnerFile(dir, 0, unix.LOCK_EX|unix.LOCK_NB)
+	if err != nil {
+		t.Fatalf("owner lock after release while a forked child shares the descriptor: %v", err)
+	}
+	if err := relock(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A child between fork and execve shares the parent's open file descriptions, and flock locks belong to those.
+func duplicateHeldOwnerLockDescriptor(t *testing.T, dir string) *os.File {
+	t.Helper()
+	path := filepath.Join(dir, ownerLockFile)
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		target, err := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+		if err != nil || target != path {
+			continue
+		}
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		duplicate, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return os.NewFile(uintptr(duplicate), path)
+	}
+	t.Fatalf("no open descriptor for %s", path)
+
+	return nil
+}
+
 func ownerWithIndex(t *testing.T, index int) Owner {
 	t.Helper()
 	owner, err := newOwner("iptv", &netlink.Dummy{Index: index})
