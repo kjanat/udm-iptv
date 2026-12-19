@@ -67,7 +67,8 @@ func TestFirmwareLegacyPackageUpgrade(t *testing.T) {
 }
 
 // The standalone installer saves the v4 network handover and removes the v4
-// package itself.
+// package itself. Its first attempt fails to start the service, and the
+// second attempt completes the migration from what the first one left.
 func TestFirmwareLegacyStandaloneInstall(t *testing.T) {
 	from, _ := firmwareImages(t)
 	packagePath := downloadPublishedPackage(t, legacyPackage)
@@ -81,11 +82,9 @@ func TestFirmwareLegacyStandaloneInstall(t *testing.T) {
 	h.retainEvidence(name, "v4-before-install")
 	h.docker("network", "disconnect", "bridge", name)
 	h.inside(name, "dpkg-deb", "-x", "/package.deb", "/run/package")
+	h.failLegacyStandaloneInstallOnce(name)
 
-	output := h.inside(name, "/run/package"+binary, "install", "--non-interactive")
-	if !strings.Contains(output, "Removing the legacy Debian package") {
-		t.Fatalf("standalone install did not remove the v4 package:\n%s", output)
-	}
+	h.inside(name, "/run/package"+binary, "install", "--non-interactive")
 	h.healthy(name)
 	h.assertStandaloneLegacyMigration(name)
 	saved := h.readConfig(name)
@@ -93,6 +92,35 @@ func TestFirmwareLegacyStandaloneInstall(t *testing.T) {
 	h.healthy(name)
 	h.assertConfig(name, saved)
 	h.assertStandaloneLegacyMigration(name)
+}
+
+func (h *firmwareHarness) failLegacyStandaloneInstallOnce(name string) {
+	h.t.Helper()
+	h.inside(name, "sh", "-ec", `mkdir -p /run/systemd/system/udm-iptv.service.d
+printf '[Service]\nExecStart=\nExecStart=/bin/false\nRestart=no\n' > /run/systemd/system/udm-iptv.service.d/failure.conf
+systemctl daemon-reload`)
+	output := h.inside(name, "sh", "-ec", `if "$@" > /run/install-failure.log 2>&1; then
+ cat /run/install-failure.log
+ exit 1
+fi
+cat /run/install-failure.log`, "install-failure", "/run/package"+binary, "install", "--non-interactive")
+	for _, detail := range []string{"Debian package after importing its configuration", "installation failed and its changes were undone", "the v4 package is removed and IPTV is off"} {
+		if !strings.Contains(output, detail) {
+			h.t.Fatalf("failed standalone install report lacks %q:\n%s", detail, output)
+		}
+	}
+	h.inside(name, "sh", "-ec", `test ! -e /etc/systemd/system/udm-iptv.service
+test ! -e /data/udm-iptv/bin/udm-iptv
+test ! -e /data/udm-iptv/config.json
+test ! -e /usr/local/bin/udm-iptv
+test ! -e /usr/lib/udm-iptv/udm-iptvd
+test -f /etc/udm-iptv.conf
+test -f /data/udm-iptv/legacy-network.pending
+if ls -d /data/udm-iptv/.install-recovery-* 2>/dev/null; then exit 1; fi
+rm /run/systemd/system/udm-iptv.service.d/failure.conf
+systemctl daemon-reload
+test "$(systemctl show -p LoadState --value udm-iptv.service)" = not-found
+test "$(systemctl show -p ActiveState --value udm-iptv.service)" = inactive`)
 }
 
 func (h *firmwareHarness) assertStandaloneLegacyMigration(name string) {

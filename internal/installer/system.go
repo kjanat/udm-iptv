@@ -46,6 +46,8 @@ const (
 	legacyConfigurationBackupName  = "legacy.conf"
 	obsoleteRestoreUnitName        = "udm-iptv-restore.service"
 	obsoleteRestoreUnitPath        = "/etc/systemd/system/udm-iptv-restore.service"
+	goPackageMarkerPath            = "/usr/share/udm-iptv/go-package"
+	legacyDaemonPath               = "/usr/lib/udm-iptv/udm-iptvd"
 )
 
 type obsoleteUnitControl struct {
@@ -279,7 +281,7 @@ func removeObsoleteLegacyFiles(stateDir string) error {
 }
 
 func removeLegacyPackage(ctx context.Context, plan Plan, output, errorOutput io.Writer) error {
-	if _, err := os.Stat("/usr/share/udm-iptv/go-package"); err == nil {
+	if _, err := os.Stat(goPackageMarkerPath); err == nil {
 		return nil
 	}
 	query := exec.CommandContext(ctx, "dpkg-query", "-W", "-f=${db:Status-Status}", "udm-iptv")

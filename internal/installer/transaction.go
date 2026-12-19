@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 
 var errUnsupportedRecoveryFile = errors.New("installation recovery supports only files, directories and symlinks")
 
-// InstallationTransaction finalizes a replacement. Its zero value represents
-// an installation without a prior standalone installation to restore.
+// InstallationTransaction finalizes a replacement or a first installation.
+// Its zero value finalizes nothing.
 type InstallationTransaction struct {
 	finish func(context.Context, error) error
 }
@@ -42,29 +43,110 @@ func previousExecutable(plan Plan) string {
 	return filepath.Join(plan.StateDir, "bin", ".udm-iptv.previous")
 }
 
-// Begin snapshots a replaced installation before any stage mutates it. A
+// Begin snapshots a replaced or first installation before any stage mutates it. A
 // package upgrade restores the executable from the preinst's copy; without
 // that copy there is nothing to go back to.
 func (backend SystemBackend) Begin(ctx context.Context, plan Plan) (InstallationTransaction, error) {
-	if !plan.Replace || !Installed(plan.StateDir) {
+	if !Installed(plan.StateDir) {
+		return beginSystemFirstInstallationRollback(plan)
+	}
+	if !plan.Replace {
 		return InstallationTransaction{}, nil
 	}
 	sources, recoverable, err := recoverySources(ctx, plan)
 	if err != nil || !recoverable {
 		return InstallationTransaction{}, err
 	}
-	paths := []string{
-		installedExecutable(plan), plan.ConfigPath, unitPath, tmpfilesPath, completionPath,
-		commandPath, filepath.Join(plan.StateDir, "bin", "udhcpc-hook"),
-		filepath.Join(plan.StateDir, "runtime"),
-		"/etc/systemd/system/multi-user.target.wants/udm-iptv.service",
-	}
-	snapshot, err := snapshotInstallation(plan.StateDir, paths, sources)
+	snapshot, err := snapshotInstallation(plan.StateDir, installationManagedPaths(plan), sources)
 	if err != nil {
 		return InstallationTransaction{}, err
 	}
 	return InstallationTransaction{finish: finishTransaction(snapshot, sources, stopReplacementService, backend.recoverInstallation)}, nil
 }
+
+func installationManagedPaths(plan Plan) []string {
+	return []string{
+		installedExecutable(plan), plan.ConfigPath, unitPath, tmpfilesPath, completionPath,
+		commandPath, filepath.Join(plan.StateDir, "bin", "udhcpc-hook"),
+		filepath.Join(plan.StateDir, "runtime"), serviceEnablementLinkPath,
+	}
+}
+
+var (
+	errFirstInstallationRolledBack        = errors.New("installation failed and its changes were undone")
+	errLegacyPackageStillInstalled        = errors.New("the v4 package is still installed")
+	errLegacyPackageRemovedAndIPTVStopped = errors.New("the v4 package is removed and IPTV is off until a new installation imports the v4 configuration and network handover")
+)
+
+type firstInstallationRollback struct {
+	snapshot                                       installationSnapshot
+	unitPath, previousExecutablePath               string
+	legacyDaemonPath, legacyNetworkHandoverPath    string
+	stopInstalledService, unloadRemovedServiceUnit func(context.Context) error
+}
+
+func firstInstallationManagedPaths(paths []string, executable, packageMarker string) []string {
+	if !regularFile(packageMarker) {
+		return paths
+	}
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return path == executable })
+}
+
+func beginSystemFirstInstallationRollback(plan Plan) (InstallationTransaction, error) {
+	paths := firstInstallationManagedPaths(installationManagedPaths(plan), installedExecutable(plan), goPackageMarkerPath)
+	return beginFirstInstallationRollback(plan.StateDir, paths, firstInstallationRollback{
+		unitPath:                  unitPath,
+		previousExecutablePath:    previousExecutable(plan),
+		legacyDaemonPath:          legacyDaemonPath,
+		legacyNetworkHandoverPath: filepath.Join(plan.StateDir, legacyNetworkPending),
+		stopInstalledService:      stopReplacementService,
+		unloadRemovedServiceUnit:  unloadRemovedServiceUnit,
+	})
+}
+
+func beginFirstInstallationRollback(stateDir string, paths []string, rollback firstInstallationRollback) (InstallationTransaction, error) {
+	snapshot, err := snapshotInstallation(stateDir, paths, nil)
+	if err != nil {
+		return InstallationTransaction{}, err
+	}
+	rollback.snapshot = snapshot
+	return InstallationTransaction{finish: rollback.finish}, nil
+}
+
+func (rollback firstInstallationRollback) finish(ctx context.Context, cause error) error {
+	err := rollback.settle(ctx, cause)
+	if removeErr := os.Remove(rollback.previousExecutablePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		err = errors.Join(err, fmt.Errorf("remove the previous executable copy %s: %w", rollback.previousExecutablePath, removeErr))
+	}
+	return err
+}
+
+func (rollback firstInstallationRollback) settle(ctx context.Context, cause error) error {
+	if cause == nil {
+		return rollback.snapshot.discard()
+	}
+	stop, unload := skipRecoveryStep, skipRecoveryStep
+	if _, err := os.Lstat(rollback.unitPath); !errors.Is(err, os.ErrNotExist) {
+		stop, unload = rollback.stopInstalledService, rollback.unloadRemovedServiceUnit
+	}
+	if err := rollback.snapshot.rollBack(ctx, cause, stop, unload); err != nil {
+		return err
+	}
+	return errors.Join(rollback.describeRouterState(cause), rollback.snapshot.discard())
+}
+
+func (rollback firstInstallationRollback) describeRouterState(cause error) error {
+	switch {
+	case regularFile(rollback.legacyDaemonPath):
+		return fmt.Errorf("%w, and %w: %w", errFirstInstallationRolledBack, errLegacyPackageStillInstalled, cause)
+	case regularFile(rollback.legacyNetworkHandoverPath):
+		return fmt.Errorf("%w, and %w: %w", errFirstInstallationRolledBack, errLegacyPackageRemovedAndIPTVStopped, cause)
+	default:
+		return fmt.Errorf("%w: %w", errFirstInstallationRolledBack, cause)
+	}
+}
+
+func skipRecoveryStep(context.Context) error { return nil }
 
 // finishTransaction discards the snapshot on success and restores it on
 // failure, then removes the preinst's copies either way. A restored package
@@ -158,6 +240,13 @@ func (snapshot installationSnapshot) finish(ctx context.Context, cause error, st
 	if cause == nil {
 		return snapshot.discard()
 	}
+	if err := snapshot.rollBack(ctx, cause, stop, recoverService); err != nil {
+		return err
+	}
+	return errors.Join(fmt.Errorf("installation failed and previous installation was restored: %w", cause), snapshot.discard())
+}
+
+func (snapshot installationSnapshot) rollBack(ctx context.Context, cause error, stop, recoverService func(context.Context) error) error {
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	for _, recoverStep := range []func(context.Context) error{
@@ -169,7 +258,7 @@ func (snapshot installationSnapshot) finish(ctx context.Context, cause error, st
 			return errors.Join(cause, fmt.Errorf("installation recovery failed; backup retained at %s: %w", snapshot.directory, err))
 		}
 	}
-	return errors.Join(fmt.Errorf("installation failed and previous installation was restored: %w", cause), snapshot.discard())
+	return nil
 }
 
 func (snapshot installationSnapshot) discard() error {
@@ -187,6 +276,21 @@ func stopReplacementService(ctx context.Context) error {
 	defer connection.Close()
 	if err := service.Stop(ctx, connection, service.Unit); err != nil && !service.NoSuchUnit(err) {
 		return fmt.Errorf("stop rejected installation: %w", err)
+	}
+	return nil
+}
+
+func unloadRemovedServiceUnit(ctx context.Context) error {
+	connection, err := systemd.NewSystemConnectionContext(ctx)
+	if err != nil {
+		return fmt.Errorf("connect to systemd for installation recovery: %w", err)
+	}
+	defer connection.Close()
+	if err := connection.ResetFailedUnitContext(ctx, service.Unit); err != nil && !service.NoSuchUnit(err) {
+		return fmt.Errorf("reset the failed state of the rejected installation: %w", err)
+	}
+	if err := connection.ReloadContext(ctx); err != nil {
+		return fmt.Errorf("reload systemd after removing the rejected unit: %w", err)
 	}
 	return nil
 }
