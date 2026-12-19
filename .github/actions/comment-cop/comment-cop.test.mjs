@@ -537,7 +537,7 @@ const laterFlaggedCommit = {
 };
 const pushBefore = 'f'.repeat(40);
 
-/** @param {string[][]} comparePages @param {Record<string, unknown>} event */
+/** @param {string[][]} comparePages @param {{action: string, before?: string}} event */
 async function pushRun(comparePages, event) {
 	const h = reviewHarness([], [], [], [flaggedCommit, cleanCommit, laterFlaggedCommit], [], comparePages);
 	Object.assign(h.args.context.payload, event);
