@@ -91,8 +91,11 @@ func downloadPublishedPackage(t *testing.T, published publishedPackage) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(data)) > published.maxBytes || fmt.Sprintf("%x", sha256.Sum256(data)) != published.sha256 {
-		t.Fatalf("published %s from %s does not match pinned SHA256 %s", published.asset, published.tag, published.sha256)
+	if int64(len(data)) > published.maxBytes {
+		t.Fatalf("%s from %s exceeds %d bytes", published.asset, published.tag, published.maxBytes)
+	}
+	if digest := fmt.Sprintf("%x", sha256.Sum256(data)); digest != published.sha256 {
+		t.Fatalf("%s from %s has SHA256 %s, want %s", published.asset, published.tag, digest, published.sha256)
 	}
 	path := filepath.Join(t.TempDir(), published.asset)
 	if err := atomicfile.Write(path, data, filemode.PrivateFile); err != nil {
