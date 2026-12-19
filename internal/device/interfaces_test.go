@@ -140,6 +140,17 @@ func TestBoardInterfacePreservesProfileSuffix(t *testing.T) {
 	}
 }
 
+func TestImportedWANInterfaceIsKeptAsWritten(t *testing.T) {
+	t.Parallel()
+	for imported, want := range map[string]string{"eth8.35": "eth8.35", "eth8": "eth8", "": "eth9"} {
+		value := config.Default()
+		value.WAN.Interface = imported
+		if got := fillWAN(value, "eth9").WAN.Interface; got != want {
+			t.Fatalf("imported WAN interface %q became %q, want %q", imported, got, want)
+		}
+	}
+}
+
 // The proxy exposes multicast on every interface it is given, so detection
 // offers the bridges and the seed enables one.
 func TestPrimaryDownstreamSeedsOneInterface(t *testing.T) {

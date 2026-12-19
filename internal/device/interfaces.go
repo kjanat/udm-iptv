@@ -27,12 +27,33 @@ func Defaults() config.Config {
 // by the wizard's LAN list rather than enabled without being chosen.
 func WithInterfaces(value config.Config) config.Config {
 	board := Board()
-	value = withBoardInterface(value, board)
+
+	return withDownstream(withBoardInterface(value, board), board)
+}
+
+// WithMissingInterfaces fills only an empty WAN interface and an empty LAN
+// list. An imported v4 configuration names this console's own interfaces, so
+// an eth8.N uplink in it is kept as written.
+func WithMissingInterfaces(value config.Config) config.Config {
+	board := Board()
+
+	return withDownstream(fillWAN(value, wanInterfaceForBoard(board)), board)
+}
+
+func withDownstream(value config.Config, board string) config.Config {
 	if len(value.LAN.Interfaces) > 0 {
 		return value
 	}
 	if primary := primaryDownstream(downstreamInterfaces(board)); primary != "" {
 		value.LAN.Interfaces = []string{primary}
+	}
+
+	return value
+}
+
+func fillWAN(value config.Config, detected string) config.Config {
+	if value.WAN.Interface == "" {
+		value.WAN.Interface = detected
 	}
 
 	return value

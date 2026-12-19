@@ -114,6 +114,31 @@ func seedBR0(value config.Config) config.Config {
 	return value
 }
 
+// An imported v4 configuration keeps the uplink it names, so only its missing
+// interfaces are filled. A fresh console starts from the template seed.
+func TestLegacyImportFillsInterfacesWithoutTheTemplateSeed(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	state := filepath.Join(directory, "state")
+	v4 := "IPTV_WAN_INTERFACE=\"eth8.35\"\nIPTV_WAN_VLAN=\"4\"\nIPTV_WAN_DHCP=\"true\"\nIPTV_WAN_RANGES=\"213.75.0.0/16\"\n"
+	if err := atomicfile.Write(filepath.Join(state, "legacy.conf"), []byte(v4), filemode.PrivateFile); err != nil {
+		t.Fatal(err)
+	}
+	template := func(value config.Config) config.Config {
+		value.WAN.Interface = "template"
+
+		return value
+	}
+	value, fresh, err := loadOrImportConfig(filepath.Join(directory, "config.json"), state, template, seedBR0)
+	if err != nil || fresh || value.WAN.Interface != "eth8" || !slices.Equal(value.LAN.Interfaces, []string{"br0"}) {
+		t.Fatalf("v4 import = %+v, fresh %v, %v", value.WAN, fresh, err)
+	}
+	value, fresh, err = loadOrImportConfig(filepath.Join(directory, "config.json"), filepath.Join(directory, "empty"), template, seedBR0)
+	if err != nil || !fresh || value.WAN.Interface != "template" {
+		t.Fatalf("fresh configuration = %+v, fresh %v, %v", value.WAN, fresh, err)
+	}
+}
+
 // Switching profile keeps the interfaces a saved configuration holds.
 func TestConfigureSetKeepsSavedInterfaces(t *testing.T) {
 	t.Parallel()

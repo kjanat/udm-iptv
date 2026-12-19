@@ -32,9 +32,9 @@ func legacyCandidates(stateDir string) []string {
 }
 
 // loadOrImportConfig loads the saved configuration, falls back to importing a
-// legacy config file with the console's ports filled in, and otherwise
-// reports fresh so the caller can suggest a provider profile.
-func loadOrImportConfig(path, stateDir string, seed func(config.Config) config.Config) (config.Config, bool, error) {
+// v4 config file with its missing ports filled in, and otherwise reports fresh
+// so the caller can suggest a provider profile.
+func loadOrImportConfig(path, stateDir string, seed, fill func(config.Config) config.Config) (config.Config, bool, error) {
 	current, err := config.Load(path)
 	if err == nil {
 		return current, false, nil
@@ -47,7 +47,7 @@ func loadOrImportConfig(path, stateDir string, seed func(config.Config) config.C
 		return config.Config{}, false, fmt.Errorf("import the legacy configuration: %w", err)
 	}
 	if found {
-		return seed(legacy), false, nil
+		return fill(legacy), false, nil
 	}
 
 	return seed(config.DefaultKPN()), true, nil
@@ -285,6 +285,16 @@ func (application *Application) seedInterfaces() func(config.Config) config.Conf
 	return device.WithInterfaces
 }
 
+// fillImportedInterfaces fills empty interfaces in an imported v4
+// configuration and keeps the ones it names.
+func (application *Application) fillImportedInterfaces() func(config.Config) config.Config {
+	if application.seed != nil {
+		return application.seed
+	}
+
+	return device.WithMissingInterfaces
+}
+
 func (application *Application) configureCommand() *cobra.Command {
 	flags := &configureFlags{telemetry: config.Default().Telemetry, seed: application.seedInterfaces()}
 	command := &cobra.Command{
@@ -348,7 +358,7 @@ func (application *Application) configureGetCommand() *cobra.Command {
 			return flags.settingNames(&config.Config{}), cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(_ *cobra.Command, args []string) error {
-			value, fresh, err := loadOrImportConfig(application.ConfigPath, application.StateDir, application.seedInterfaces())
+			value, fresh, err := loadOrImportConfig(application.ConfigPath, application.StateDir, application.seedInterfaces(), application.fillImportedInterfaces())
 			if err != nil {
 				return err
 			}
@@ -377,7 +387,7 @@ func (application *Application) configureGetCommand() *cobra.Command {
 
 // draft loads the saved configuration and folds the given flags into it.
 func (application *Application) draft(command *cobra.Command, flags *configureFlags) (config.Config, bool, error) {
-	value, fresh, err := loadOrImportConfig(application.ConfigPath, application.StateDir, application.seedInterfaces())
+	value, fresh, err := loadOrImportConfig(application.ConfigPath, application.StateDir, application.seedInterfaces(), application.fillImportedInterfaces())
 	if err != nil {
 		return config.Config{}, false, err
 	}

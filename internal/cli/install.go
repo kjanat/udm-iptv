@@ -39,7 +39,7 @@ func (application *Application) installCommand() *cobra.Command {
 				return value, false, nil
 			}
 
-			return application.seedInterfaces()(value), true, nil
+			return application.fillImportedInterfaces()(value), true, nil
 		},
 		defaults: device.Defaults,
 		prompt: func(ctx context.Context, value *config.Config) error {
