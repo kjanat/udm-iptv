@@ -104,6 +104,12 @@ ignore-tests = true
 # network input, so these taint-analysis codes are structurally noisy here.
 excludes = ["G204", "G304", "G702"]
 
+# Login shells, systemd, PATH lookups and apt's _apt user read the installed
+# directories and the upgrade download, and runtime programs must be executable.
+[linters.settings.gosec.config]
+G301 = "0755"
+G302 = "0755"
+
 [linters.settings.mnd]
 ignored-numbers = ["2", "100"]
 
