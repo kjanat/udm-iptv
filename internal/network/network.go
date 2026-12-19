@@ -581,10 +581,11 @@ const (
 )
 
 // staticRouteState finds the route in current to the same destination at the
-// same metric. One carrying this program's protocol on the same interface is
-// installed; an on-link route on the same interface with the plain static
-// protocol is one an earlier version installed and is adopted; anything else
-// belongs to another owner.
+// same metric. A route with this program's protocol on the same interface is
+// installed. An on-link route on the same interface with the static or boot
+// protocol came from an earlier version and is adopted. Any other route
+// belongs to another owner. v4 ran `ip route add` without a protocol, and ip
+// then sets protocol boot.
 func staticRouteState(current []netlink.Route, route netlink.Route) (netlink.Route, routeState) {
 	for _, existing := range current {
 		if destinationKey(existing) != destinationKey(route) {
@@ -595,7 +596,7 @@ func staticRouteState(current []netlink.Route, route netlink.Route) (netlink.Rou
 			return existing, routeForeign
 		case int(existing.Protocol) == routeProtocolStatic:
 			return existing, routeInstalled
-		case existing.Protocol == unix.RTPROT_STATIC:
+		case existing.Protocol == unix.RTPROT_STATIC || existing.Protocol == unix.RTPROT_BOOT:
 			return existing, routeAdoptable
 		default:
 			return existing, routeForeign

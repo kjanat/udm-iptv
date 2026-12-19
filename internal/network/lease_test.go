@@ -492,31 +492,37 @@ func assertMarkedStaticRoutes(t *testing.T, routes []netlink.Route) {
 	}
 }
 
-// A route an earlier version installed with the plain static protocol on
-// the same interface is replaced by a marked one.
+// A route an earlier version installed on the same interface is replaced by a
+// marked one. v4 ran `ip route add` without a protocol, and ip then sets
+// protocol boot. A route with protocol static is adopted the same way.
 func TestStaticRoutesAdoptUnmarkedRoutesOnTheirInterface(t *testing.T) {
 	t.Parallel()
-	value := config.Config{}
-	value.WAN.StaticRoutes = []string{"213.75.112.0/21"}
-	legacy, err := dhcpRoute(52, "213.75.112.0/21", "0.0.0.0", 0)
-	if err != nil {
-		t.Fatal(err)
+	for name, protocol := range map[string]netlink.RouteProtocol{"boot": unix.RTPROT_BOOT, "static": unix.RTPROT_STATIC} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			value := config.Config{}
+			value.WAN.StaticRoutes = []string{"213.75.112.0/21"}
+			legacy, err := dhcpRoute(52, "213.75.112.0/21", "0.0.0.0", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy.Protocol = protocol
+			fixture := &leaseFixture{routes: []netlink.Route{legacy}}
+			if err := applyStaticRoutes(value, ownedLink(), false, fixture.ops()); !errors.Is(err, errForeignStaticRoute) {
+				t.Fatalf("unmarked route adopted after the adoption window: %v", err)
+			}
+			if len(fixture.changes) != 0 {
+				t.Fatalf("refused adoption changed routes: %v", fixture.changes)
+			}
+			if err := applyStaticRoutes(value, ownedLink(), true, fixture.ops()); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(fixture.changes, []string{"delete-route", "replace-route"}) || len(fixture.routes) != 1 {
+				t.Fatalf("adoption: %v / %v", fixture.changes, describeRoutes(fixture.routes))
+			}
+			assertMarkedStaticRoutes(t, fixture.routes)
+		})
 	}
-	legacy.Protocol = unix.RTPROT_STATIC
-	fixture := &leaseFixture{routes: []netlink.Route{legacy}}
-	if err := applyStaticRoutes(value, ownedLink(), false, fixture.ops()); !errors.Is(err, errForeignStaticRoute) {
-		t.Fatalf("unmarked route adopted after the adoption window: %v", err)
-	}
-	if len(fixture.changes) != 0 {
-		t.Fatalf("refused adoption changed routes: %v", fixture.changes)
-	}
-	if err := applyStaticRoutes(value, ownedLink(), true, fixture.ops()); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(fixture.changes, []string{"delete-route", "replace-route"}) || len(fixture.routes) != 1 {
-		t.Fatalf("adoption: %v / %v", fixture.changes, describeRoutes(fixture.routes))
-	}
-	assertMarkedStaticRoutes(t, fixture.routes)
 }
 
 // Marked routes that are no longer configured, or sit on another interface
