@@ -48,6 +48,7 @@ jobs:
           - { package: service, test: "TestProxy(StateFailureReapsProcess|StateAndStop)", privileged: false }
           - { package: service, test: "TestSystemd(Lifecycle|PauseFailureRestoresService)", privileged: true }
           - { package: service, test: "TestSecondDaemonCannotTakeTheIPTVNetwork", privileged: true }
+          - { package: service, test: "TestProxyIGMPProxyConfigurationFollowsSettingsOnly", privileged: true }
     steps:
       - *Checkout
       - parallel:

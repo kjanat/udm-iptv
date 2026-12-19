@@ -80,3 +80,29 @@ func TestProxyRegistrationWaitsForReadiness(t *testing.T) {
 		t.Fatalf("lost failure reason: %v", err)
 	}
 }
+
+func TestProxyConfigurationComparisonSkipsUnrelatedInterfaces(t *testing.T) {
+	t.Parallel()
+	running := "quickleave\nphyint iptv upstream ratelimit 0 threshold 1\n  altnet 213.75.0.0/16\nphyint br0 downstream ratelimit 0 threshold 1\nphyint eth0 disabled\n"
+	for _, test := range []struct {
+		name     string
+		expected string
+		match    bool
+	}{
+		{"same inventory", running, true},
+		{"interface added", running + "phyint wg0 disabled\n", true},
+		{"interface removed", strings.ReplaceAll(running, "phyint eth0 disabled\n", ""), true},
+		{"downstream removed", strings.ReplaceAll(running, "phyint br0 downstream ratelimit 0 threshold 1\n", "phyint br0 disabled\n"), false},
+		{"downstream added", running + "phyint br2 downstream ratelimit 0 threshold 1\n", false},
+		{"quickleave off", strings.ReplaceAll(running, "quickleave\n", ""), false},
+		{"source range changed", strings.ReplaceAll(running, "213.75.0.0/16", "217.166.0.0/16"), false},
+		{"improxy settings", "igmp enable version 3\nupstream iptv\ndownstream br0\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := proxyConfigurationsMatch(test.expected, running); got != test.match {
+				t.Fatalf("proxyConfigurationsMatch = %v, want %v", got, test.match)
+			}
+		})
+	}
+}

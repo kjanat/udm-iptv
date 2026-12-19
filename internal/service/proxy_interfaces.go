@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,10 +69,29 @@ func proxyConfigurationError(value config.Config) string {
 	if err != nil {
 		return err.Error()
 	}
-	if strings.TrimSpace(actual) != strings.TrimSpace(expected) {
+	if !proxyConfigurationsMatch(expected, actual) {
 		return "generated proxy configuration does not match the expected configuration; restart to apply settings"
 	}
 	return ""
+}
+
+// renderIGMPProxyConfig disables every other interface present when it runs.
+// Those entries follow the interface inventory, so the comparison skips them.
+func proxyConfigurationsMatch(expected, actual string) bool {
+	return slices.Equal(configuredProxyLines(expected), configuredProxyLines(actual))
+}
+
+func configuredProxyLines(text string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(strings.TrimSpace(text), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[0] == "phyint" && fields[2] == "disabled" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+
+	return lines
 }
 
 // waitDownstreams runs before starting the proxy: IMProxy permanently skips

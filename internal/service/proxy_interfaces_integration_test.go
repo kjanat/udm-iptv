@@ -77,6 +77,31 @@ func runRegistrationScenario(t *testing.T, binary string, missing bool) {
 	t.Log("Unavailable br2: preflight refused; proxy alive but partial; activation refused; br2 made ready and proxy restarted: all VIFs registered")
 }
 
+// igmpproxy disables every other interface present at startup. A VPN or
+// bridge that appears later must still match the saved settings.
+func TestProxyIGMPProxyConfigurationFollowsSettingsOnly(t *testing.T) {
+	enterRegistrationNamespace(t)
+	prepareVendorInterfaces(t, false)
+	value := configtest.KPN()
+	value.WAN.Interface, value.WAN.VLAN = "wan", 0
+	value.LAN.Interfaces = []string{"br0"}
+	value.Proxy.Program = config.ProxyIgmpproxy
+	if err := writeProxyConfig(value); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyConfigurationError(value); got != "" {
+		t.Fatalf("fresh configuration: %s", got)
+	}
+	createRegistrationInterface(t, "wg0")
+	if got := proxyConfigurationError(value); got != "" {
+		t.Fatalf("an unrelated interface changed the comparison: %s", got)
+	}
+	value.LAN.Interfaces = []string{"br0", "br2"}
+	if proxyConfigurationError(value) == "" {
+		t.Fatal("a new downstream matched the running configuration")
+	}
+}
+
 func enterRegistrationNamespace(t *testing.T) {
 	t.Helper()
 	enterPrivateRuntime(t)
