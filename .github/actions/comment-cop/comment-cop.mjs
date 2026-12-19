@@ -3,12 +3,13 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { findMatches, reasonsFrom } from './matchers.mjs';
 import { technicalGuidance, technicalRules } from './technical-prose.mjs';
-import { filesFromDiff } from './unified-diff.mjs';
 
 /** @typedef {import('./matchers.mjs').Rule} Rule */
 /** @typedef {import('./matchers.mjs').WordingMatch} WordingMatch */
@@ -18,7 +19,7 @@ import { filesFromDiff } from './unified-diff.mjs';
 /** @typedef {{start: number, end: number, lang: Lang, topLevel: boolean, doc: boolean, lines: string[]}} PendingGroup */
 /** @typedef {{id: string, isResolved: boolean, path: string, comments: {nodes: Array<{body: string, viewerDidAuthor: boolean}>}}} ReviewThread */
 /** @typedef {{repository: {pullRequest: {headRefOid: string, reviewThreads: {pageInfo: {hasNextPage: boolean, endCursor: string | null}, nodes: ReviewThread[]}}}}} ReviewThreadsResponse */
-/** @typedef {Pick<import('@actions/github-script').AsyncFunctionArguments, 'github' | 'context' | 'core'>} RunArguments */
+/** @typedef {Pick<import('@actions/github-script').AsyncFunctionArguments, 'github' | 'context' | 'core'> & {files: ChangedFile[]}} RunArguments */
 /** @typedef {{id: number, state: string, body: string | null}} Review */
 /** @typedef {{character: '`' | '~', length: number} | null} Fence */
 
@@ -542,67 +543,169 @@ function requiredString(value, name) {
 	return value;
 }
 
-const FREE_FETCH_TIMEOUT_MS = 30_000;
+/** @typedef {{path: string, patch: string, source: string}} ChangedFile */
+/** @typedef {{owner: string, repo: string, pullNumber: number, baseSha: string, headSha: string}} Pull */
 
-/** @param {string} url */
-async function freeText(url) {
-	const response = await fetch(url, { signal: AbortSignal.timeout(FREE_FETCH_TIMEOUT_MS) });
-	if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-	return response.text();
+/** @param {string} name */
+const scannable = name => langFor(name) !== null && !name.startsWith('vendor/') && !name.includes('/vendor/');
+
+/** @param {number} descriptor */
+function* readPatches(descriptor) {
+	const decoder = new StringDecoder('utf8');
+	const buffer = Buffer.alloc(64 * 1_024);
+	const separator = '\ndiff --git ';
+	/** @type {string[]} */
+	let parts = [];
+	let pending = '';
+	let position = 0;
+	for (;;) {
+		const count = readSync(descriptor, buffer, 0, buffer.length, position);
+		position += count;
+		pending += count === 0 ? decoder.end() : decoder.write(buffer.subarray(0, count));
+		let boundary = pending.indexOf(separator);
+		while (boundary !== -1) {
+			parts.push(pending.slice(0, boundary + 1));
+			yield parts.join('');
+			parts = [];
+			pending = pending.slice(boundary + 1);
+			boundary = pending.indexOf(separator);
+		}
+		if (count === 0) break;
+		if (pending.length > separator.length) {
+			parts.push(pending.slice(0, -separator.length));
+			pending = pending.slice(-separator.length);
+		}
+	}
+	parts.push(pending);
+	const patch = parts.join('');
+	if (patch !== '') yield patch;
 }
 
-/** @param {string} path */
-const encodePath = path => path.split('/').map(encodeURIComponent).join('/');
+/** @param {number} descriptor @param {number} size @param {number} position */
+function readBytes(descriptor, size, position) {
+	const buffer = Buffer.alloc(size);
+	let offset = 0;
+	while (offset < size) {
+		const count = readSync(descriptor, buffer, offset, size - offset, position + offset);
+		if (count === 0) throw new Error('Incomplete Git blob');
+		offset += count;
+	}
+	return buffer;
+}
 
-/** @typedef {{kind: 'removed', path: string} | {kind: 'unpatched', path: string} | {kind: 'patched', path: string, patch: string, contentsUrl: string}} ChangedFile */
-/** @typedef {{owner: string, repo: string, pullNumber: number, baseSha: string, headSha: string, public: boolean, apiUrl: string}} Pull */
-
-/** @param {Pick<RunArguments, 'github' | 'core'>} args @param {Pull} pull @returns {Promise<ChangedFile[]>} */
-async function changedFiles({ github, core }, pull) {
-	if (pull.public) {
-		const url = `https://github.com/${pull.owner}/${pull.repo}/compare/${pull.baseSha}...${pull.headSha}.diff`;
+/**
+ * @param {{directory: string, repositoryUrl: string, baseSha: string, headSha: string, token?: string, maxBuffer?: number}} options
+ * @returns {ChangedFile[]}
+ */
+export function readPullRequestFiles({ directory, repositoryUrl, baseSha, headSha, token, maxBuffer = 1 << 28 }) {
+	for (const sha of [baseSha, headSha]) {
+		if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('Expected a full Git commit SHA');
+	}
+	mkdirSync(directory, { recursive: true });
+	const repository = join(directory, 'repository.git');
+	/** @type {NodeJS.ProcessEnv} */
+	const environment = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1' };
+	if (token) {
+		const url = new URL(repositoryUrl);
+		if (url.protocol !== 'https:') throw new Error('Git authentication requires HTTPS');
+		const index = Number(environment.GIT_CONFIG_COUNT ?? 0);
+		environment.GIT_CONFIG_COUNT = String(index + 1);
+		environment[`GIT_CONFIG_KEY_${index}`] = `http.${url.origin}/.extraheader`;
+		environment[`GIT_CONFIG_VALUE_${index}`] = `AUTHORIZATION: basic ${
+			Buffer.from(`x-access-token:${token}`).toString('base64')
+		}`;
+	}
+	/** @param {string[]} args @param {string} [input] @param {number | 'pipe'} [output] */
+	const execute = (args, input, output = 'pipe') =>
+		execFileSync('git', args, { maxBuffer, timeout: 60_000, input, env: environment, stdio: ['pipe', output, 'pipe'] });
+	execute(['init', '--quiet', '--bare', repository]);
+	/** @param {string[]} args */
+	const read = args => execute(['--git-dir', repository, ...args]).toString('utf8');
+	read([
+		'fetch',
+		'--quiet',
+		'--no-tags',
+		'--no-recurse-submodules',
+		repositoryUrl,
+		`+${baseSha}:refs/comment-cop/base`,
+		`+${headSha}:refs/comment-cop/head`,
+	]);
+	const base = read(['merge-base', baseSha, headSha]).trim();
+	const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AM'];
+	const records = read([...diff, '--raw', '--abbrev=40', '-z', base, headSha, '--']).split('\0');
+	records.pop();
+	/** @type {Array<{path: string, patch: string, object: string}>} */
+	const files = [];
+	for (let index = 0; index < records.length; index += 2) {
+		const path = records[index + 1];
+		if (!scannable(path)) continue;
+		const object = /^:\d+ \d+ [a-f0-9]{40} ([a-f0-9]{40}) [AM]$/.exec(records[index])?.[1];
+		if (object === undefined) throw new Error('Invalid Git diff record');
+		files.push({ path, patch: '', object });
+	}
+	if (files.length === 0) return [];
+	const temporary = mkdtempSync(join(directory, 'read-'));
+	/**
+	 * @template T
+	 * @param {string[]} args
+	 * @param {string | undefined} input
+	 * @param {(descriptor: number) => T} consume
+	 */
+	const capture = (args, input, consume) => {
+		const descriptor = openSync(join(temporary, 'output'), 'w+');
 		try {
-			return filesFromDiff(await freeText(url)).map(file =>
-				file.kind === 'patched'
-					? {
-						...file,
-						contentsUrl: `${pull.apiUrl}/repos/${pull.owner}/${pull.repo}/contents/${
-							encodePath(file.path)
-						}?ref=${pull.headSha}`,
+			execute(['--git-dir', repository, '--literal-pathspecs', ...args], input, descriptor);
+			return consume(descriptor);
+		} finally {
+			closeSync(descriptor);
+		}
+	};
+	try {
+		for (let start = 0; start < files.length;) {
+			let end = start;
+			let argumentBytes = 0;
+			while (end < files.length) {
+				const bytes = Buffer.byteLength(files[end].path) * 2 + 3;
+				if (end > start && argumentBytes + bytes > 16 * 1_024) break;
+				argumentBytes += bytes;
+				end++;
+			}
+			const batch = files.slice(start, end);
+			capture(
+				[...diff, '--patch', '-U3', base, headSha, '--', ...batch.map(file => file.path)],
+				undefined,
+				descriptor => {
+					let index = 0;
+					for (const patch of readPatches(descriptor)) {
+						if (index === batch.length) throw new Error('Git diff records and patches disagree');
+						batch[index++].patch = patch;
 					}
-					: file
+					if (index !== batch.length) throw new Error('Git diff records and patches disagree');
+				},
 			);
-		} catch (error) {
-			core.warning(`Could not read ${url}; listing files through the API: ${errorMessage(error)}`);
+			start = end;
 		}
+		return capture(['cat-file', '--batch'], `${files.map(file => file.object).join('\n')}\n`, descriptor => {
+			const length = fstatSync(descriptor).size;
+			let offset = 0;
+			return files.map(({ path, patch, object }) => {
+				const header = readBytes(descriptor, Math.min(96, length - offset), offset);
+				const newline = header.indexOf(10);
+				const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(header.toString('ascii', 0, newline));
+				if (newline < 0 || match === null || match[1] !== object) throw new Error('Invalid Git blob header');
+				const size = Number(match[2]);
+				const start = offset + newline + 1;
+				const end = start + size;
+				if (!Number.isSafeInteger(end) || end >= length || readBytes(descriptor, 1, end)[0] !== 10) {
+					throw new Error('Incomplete Git blob');
+				}
+				offset = end + 1;
+				return { path, patch, source: readBytes(descriptor, size, start).toString('utf8') };
+			});
+		});
+	} finally {
+		rmSync(temporary, { recursive: true, force: true });
 	}
-	const files = await github.paginate(github.rest.pulls.listFiles, {
-		owner: pull.owner,
-		repo: pull.repo,
-		pull_number: pull.pullNumber,
-		per_page: 100,
-	});
-	return files.map(file => {
-		if (file.status === 'removed') return { kind: 'removed', path: file.filename };
-		if (file.patch === undefined) return { kind: 'unpatched', path: file.filename };
-		return { kind: 'patched', path: file.filename, patch: file.patch, contentsUrl: file.contents_url };
-	});
-}
-
-/** @param {Pick<RunArguments, 'github' | 'core'>} args @param {Pull} pull @param {{path: string, contentsUrl: string}} file */
-async function readSource({ github, core }, pull, file) {
-	if (pull.public) {
-		const url = `https://raw.githubusercontent.com/${pull.owner}/${pull.repo}/${pull.headSha}/${encodePath(file.path)}`;
-		try {
-			return await freeText(url);
-		} catch (error) {
-			core.warning(`Could not read ${url}; reading it through the API: ${errorMessage(error)}`);
-		}
-	}
-	const response = await github.request(requiredString(file.contentsUrl, `contents URL for ${file.path}`), {
-		headers: { accept: 'application/vnd.github.raw+json' },
-	});
-	return requiredString(response.data, `contents of ${file.path}`);
 }
 
 /** @typedef {{id: string, isResolved: boolean, path: string, key: string}} CopThread */
@@ -691,7 +794,7 @@ function annotateFindings(core, groups, prose) {
 }
 
 /** @param {RunArguments} args @param {Sleep} [sleep] */
-export default async function run({ github, context, core }, sleep = delay) {
+export default async function run({ github, context, core, files }, sleep = delay) {
 	const pullRequest = context.payload.pull_request;
 	if (pullRequest === undefined) throw new Error('pull_request payload is required');
 	if (pullRequest.user?.type === 'Bot') {
@@ -711,40 +814,13 @@ export default async function run({ github, context, core }, sleep = delay) {
 		pullNumber,
 		baseSha,
 		headSha,
-		public: context.payload.repository?.private === false,
-		apiUrl: context.apiUrl,
 	};
 	const { headRefOid, threads } = await copThreads(github, pull);
 	if (headRefOid !== headSha) {
 		core.info(`Comment Cop: skipped event head ${headSha}, pull request head is ${headRefOid}.`);
 		return;
 	}
-	const files = await changedFiles({ github, core }, pull);
-
-	/** @type {Group[]} */
-	const groups = [];
-	const unscannedPaths = new Set();
-	for (const file of files) {
-		if (file.kind === 'removed' || langFor(file.path) === null) continue;
-		if (file.path.startsWith('vendor/') || file.path.includes('/vendor/')) continue;
-		if (file.kind === 'unpatched') {
-			unscannedPaths.add(file.path);
-			core.warning(`No patch available for ${file.path}; skipping comment scan.`);
-			continue;
-		}
-
-		let source;
-		if (file.path.endsWith('.go') || langFor(file.path) === 'md') {
-			try {
-				source = await readSource({ github, core }, pull, file);
-			} catch (error) {
-				unscannedPaths.add(file.path);
-				core.warning(`Could not read ${file.path}; skipping comment scan: ${errorMessage(error)}`);
-				continue;
-			}
-		}
-		groups.push(...groupsFromPatch(file.path, file.patch, source));
-	}
+	const groups = files.flatMap(file => groupsFromPatch(file.path, file.patch, file.source));
 
 	const commits = await pushedCommits(github, pull, context.payload);
 	const prose = [
@@ -770,7 +846,7 @@ export default async function run({ github, context, core }, sleep = delay) {
 	const presentKeys = new Set(groups.map(keyFor));
 	const seenKeys = new Set(threads.map(thread => thread.key).filter(key => presentKeys.has(key)));
 	const staleThreadIds = threads
-		.filter(thread => !thread.isResolved && !presentKeys.has(thread.key) && !unscannedPaths.has(thread.path))
+		.filter(thread => !thread.isResolved && !presentKeys.has(thread.key))
 		.map(thread => thread.id);
 
 	let resolved = 0;
@@ -887,9 +963,6 @@ function untrackedPatch(name) {
 
 /** @param {string} output */
 const outputLines = output => output.split('\n').map(line => line.trim()).filter(Boolean);
-
-/** @param {string} name */
-const scannable = name => langFor(name) !== null && !name.startsWith('vendor/') && !name.includes('/vendor/');
 
 /** @param {string | undefined} base @param {{json?: boolean}} [options] */
 export function scanLocal(base, options = {}) {

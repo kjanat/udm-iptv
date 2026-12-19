@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test, { mock } from 'node:test';
 
 import run, {
@@ -8,6 +12,7 @@ import run, {
 	keyFor,
 	proseBody,
 	proseFindings,
+	readPullRequestFiles,
 	wordingMatches,
 } from './comment-cop.mjs';
 
@@ -354,20 +359,18 @@ test('combines different advice and deduplicates equivalent contrast advice', ()
 	assert.match(body, /comparison explains a real constraint/);
 });
 
+/** @param {string} path @param {string} source */
+const added = (path, source) => ({
+	path,
+	source,
+	patch: `@@ -0,0 +1,${source.split('\n').length} @@\n${source.split('\n').map(line => `+${line}`).join('\n')}`,
+});
 const reviewFiles = [
-	{
-		filename: 'docs/first.md',
-		status: 'modified',
-		contents_url: 'first',
-		patch:
-			'@@ -0,0 +1,5 @@\n+That said, the cache stores values.\n+Read the cached entry.\n+\n+\n+Moreover, refresh the entry.',
-	},
-	{
-		filename: 'docs/second.md',
-		status: 'modified',
-		contents_url: 'second',
-		patch: '@@ -0,0 +1,1 @@\n+Use the cache rather than fetching again.',
-	},
+	added(
+		'docs/first.md',
+		'That said, the cache stores values.\nRead the cached entry.\n\n\nMoreover, refresh the entry.',
+	),
+	added('docs/second.md', 'Use the cache rather than fetching again.'),
 ];
 const firstGroup = {
 	path: 'docs/first.md',
@@ -400,7 +403,6 @@ function reviewHarness(
 		return params;
 	});
 	const sleep = mock.fn(async () => undefined);
-	const listFiles = mock.fn();
 	const listCommits = mock.fn();
 	const listReviews = mock.fn();
 	const dismissReview = mock.fn(async params => params);
@@ -426,20 +428,17 @@ function reviewHarness(
 		},
 	}));
 	const paginate = mock.fn(async (/** @type {unknown} */ fn) => {
-		if (fn === listFiles) return files;
 		if (fn === listCommits) return commits;
 		if (fn === listReviews) return reviews;
 		return [];
 	});
-	const request = mock.fn(async (/** @type {string} */ _url) => ({ data: 'Plain Markdown with no code fences.' }));
 	const args = {
 		github: {
 			rest: {
-				pulls: { listFiles, listCommits, listReviews, dismissReview, createReview },
+				pulls: { listCommits, listReviews, dismissReview, createReview },
 				repos: { compareCommitsWithBasehead },
 			},
 			paginate,
-			request,
 			graphql,
 		},
 		context: {
@@ -456,13 +455,12 @@ function reviewHarness(
 			},
 		},
 		core: { warning, info, setFailed, error },
+		files,
 	};
 	return {
 		args: /** @type {Parameters<typeof run>[0]} */ (/** @type {unknown} */ (args)),
 		paginate,
-		listFiles,
 		compareCommitsWithBasehead,
-		request,
 		state,
 		createReview,
 		dismissReview,
@@ -688,12 +686,7 @@ test('falls back to a minute when the limit response names no retry-after', asyn
 
 /** @param {number} count */
 const manyFiles = count =>
-	Array.from({ length: count }, (_, i) => ({
-		filename: `docs/page-${i}.md`,
-		status: 'modified',
-		contents_url: `page-${i}`,
-		patch: '@@ -0,0 +1,1 @@\n+Use the cache rather than fetching again.',
-	}));
+	Array.from({ length: count }, (_, i) => added(`docs/page-${i}.md`, 'Use the cache rather than fetching again.'));
 
 test('posts inline comments in paced batches of twenty behind the verdict', async () => {
 	const h = reviewHarness([], [], manyFiles(45), [flaggedCommit]);
@@ -828,177 +821,7 @@ test('fails the job on a refused review without retrying', async () => {
 	assert.match(h.info.mock.calls[0].arguments[0], /0 posted/);
 });
 
-const freeFiles = [
-	...reviewFiles,
-	{ filename: 'cmd/two words/main.go', status: 'added', contents_url: 'main', patch: '@@ -0,0 +1,1 @@\n+package main' },
-	{
-		filename: '.github/workflows/ci.yml',
-		status: 'modified',
-		contents_url: 'ci',
-		patch: '@@ -1,0 +2,1 @@\n+# Run the tests.',
-	},
-	{ filename: 'docs/old.md', status: 'removed', contents_url: 'old' },
-	{ filename: 'docs/diagram.md', status: 'modified', contents_url: 'diagram' },
-];
-
-/** @param {typeof freeFiles} files */
-const diffFor = files =>
-	files.map(({ filename: name, status, patch }) => {
-		const tab = name.includes(' ') ? '\t' : '';
-		if (status === 'removed') {
-			return `diff --git a/${name} b/${name}\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/${name}\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone`;
-		}
-		if (patch === undefined) {
-			return `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\nBinary files a/${name} and b/${name} differ`;
-		}
-		return `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n--- a/${name}${tab}\n+++ b/${name}${tab}\n${patch}`;
-	}).join('\n') + '\n';
-
-const DIFF_URL = `https://github.com/owner/repo/compare/${'d'.repeat(40)}...${'a'.repeat(40)}.diff`;
-const RAW_URL = `https://raw.githubusercontent.com/owner/repo/${'a'.repeat(40)}/`;
-const API_URL = 'https://api.github.com/repos/owner/repo/contents/';
-const SOURCE = 'Plain Markdown with no code fences.';
-const sourcePaths = ['docs/first.md', 'docs/second.md', 'cmd/two%20words/main.go'];
-
-/** @param {import('node:test').TestContext} t @param {(url: string) => Promise<Response>} respond */
-const stubFetch = (t, respond) =>
-	t.mock.method(globalThis, 'fetch', async (/** @type {string} */ url, /** @type {RequestInit} */ init) => {
-		assert.ok(init.signal instanceof AbortSignal);
-		return respond(url);
-	});
-
-/** @param {string} url */
-const serveFree = async url => {
-	if (url === DIFF_URL) return new Response(diffFor(freeFiles), { status: 200 });
-	if (url.startsWith(RAW_URL)) return new Response(SOURCE, { status: 200 });
-	throw new Error(`unexpected fetch ${url}`);
-};
-
-/** @param {ReturnType<typeof reviewHarness>} h */
-const apiCalls = h => ({
-	listFiles: h.paginate.mock.calls.filter(call => call.arguments[0] === h.listFiles).length,
-	contents: h.request.mock.calls.map(call => call.arguments[0]),
-});
-
-const UNPATCHED = 'No patch available for docs/diagram.md; skipping comment scan.';
-
-/** @param {ReturnType<typeof reviewHarness>} h */
-const fallbacks = h =>
-	h.warning.mock.calls.map(call => call.arguments[0]).filter(message => message !== UNPATCHED).length;
-
-/** @param {ReturnType<typeof reviewHarness>} h */
-const reviewsOf = h => h.createReview.mock.calls.map(call => call.arguments[0]);
-
-/** @param {boolean} isPrivate @param {string[]} [seenBodies] */
-function visibilityHarness(isPrivate, seenBodies = []) {
-	const h = reviewHarness(seenBodies, [], freeFiles);
-	Object.assign(h.args.context.payload, { repository: { private: isPrivate } });
-	return h;
-}
-
-test('reads a public pull request without listFiles or contents API calls', async t => {
-	const fetch = stubFetch(t, serveFree);
-	const h = visibilityHarness(false);
-	await run(h.args);
-
-	assert.deepEqual(apiCalls(h), { listFiles: 0, contents: [] });
-	assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), [
-		DIFF_URL,
-		...sourcePaths.map(path => RAW_URL + path),
-	]);
-	assert.deepEqual(h.warning.mock.calls.map(call => call.arguments[0]), [UNPATCHED]);
-
-	const api = visibilityHarness(true);
-	await run(api.args);
-	assert.equal(reviewsOf(h).length, 1);
-	assert.deepEqual(reviewsOf(h), reviewsOf(api));
-});
-
-test('reads a private pull request through the API without free fetches', async t => {
-	const fetch = stubFetch(t, serveFree);
-	const h = visibilityHarness(true);
-	await run(h.args);
-
-	assert.equal(fetch.mock.callCount(), 0);
-	assert.deepEqual(apiCalls(h), { listFiles: 1, contents: ['first', 'second', 'main'] });
-	assert.deepEqual(h.warning.mock.calls.map(call => call.arguments[0]), [UNPATCHED]);
-});
-
-test('falls back to the API when a free fetch fails', async t => {
-	/** @type {Array<[string, () => Promise<Response>]>} */
-	const failures = [
-		['a 503 answer', async () => new Response('busy', { status: 503 })],
-		['a network error', () => Promise.reject(new TypeError('fetch failed'))],
-		['a timeout', () => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))],
-	];
-	for (const [name, fail] of failures) {
-		await t.test(`diff and sources after ${name}`, async t => {
-			const fetch = stubFetch(t, fail);
-			const h = visibilityHarness(false);
-			await run(h.args);
-
-			assert.equal(fetch.mock.callCount(), 1 + sourcePaths.length);
-			assert.deepEqual(apiCalls(h), { listFiles: 1, contents: ['first', 'second', 'main'] });
-			assert.equal(fallbacks(h), 1 + sourcePaths.length);
-			assert.equal(h.setFailed.mock.callCount(), 0);
-			assert.equal(reviewsOf(h)[0].comments?.length, 3);
-		});
-		await t.test(`sources after ${name}`, async t => {
-			stubFetch(t, url => url === DIFF_URL ? serveFree(url) : fail());
-			const h = visibilityHarness(false);
-			await run(h.args);
-
-			assert.deepEqual(apiCalls(h), {
-				listFiles: 0,
-				contents: sourcePaths.map(path => `${API_URL}${path}?ref=${'a'.repeat(40)}`),
-			});
-			assert.equal(fallbacks(h), sourcePaths.length);
-			assert.equal(h.setFailed.mock.callCount(), 0);
-			assert.equal(reviewsOf(h)[0].comments?.length, 3);
-		});
-	}
-});
-
-test('falls back to listFiles when the diff answer holds no file headers', async t => {
-	stubFetch(
-		t,
-		url => url === DIFF_URL ? Promise.resolve(new Response('<!DOCTYPE html>\n', { status: 200 })) : serveFree(url),
-	);
-	const h = visibilityHarness(false);
-	await run(h.args);
-
-	assert.deepEqual(apiCalls(h), { listFiles: 1, contents: [] });
-	assert.equal(fallbacks(h), 1);
-	assert.equal(reviewsOf(h)[0].comments?.length, 3);
-});
-
-test('reads the diff of the event revision after a newer push', async t => {
-	const newer = [
-		...freeFiles,
-		{
-			filename: 'docs/third.md',
-			status: 'added',
-			contents_url: 'third',
-			patch: '@@ -0,0 +1,1 @@\n+Moreover, a newer push added this.',
-		},
-	];
-	const fetch = stubFetch(t, async url => {
-		if (url === 'https://github.com/owner/repo/pull/42.diff') return new Response(diffFor(newer), { status: 200 });
-		return serveFree(url);
-	});
-	const h = visibilityHarness(false);
-	await run(h.args);
-
-	assert.equal(fetch.mock.calls[0].arguments[0], DIFF_URL);
-	assert.deepEqual(reviewsOf(h)[0].comments?.map(comment => comment.path), [
-		'docs/first.md',
-		'docs/first.md',
-		'docs/second.md',
-	]);
-});
-
-test('leaves threads open when the event head is behind the pull request head', async t => {
-	const fetch = stubFetch(t, serveFree);
+test('leaves threads open when the event head is behind the pull request head', async () => {
 	const newer = bodyFor({
 		path: 'docs/first.md',
 		start: 9,
@@ -1006,19 +829,126 @@ test('leaves threads open when the event head is behind the pull request head', 
 		text: 'Moreover, a newer push added this.',
 		reasons: ['connective glue'],
 	});
-	const h = visibilityHarness(false, [newer]);
+	const h = reviewHarness([newer]);
 	h.state.headRefOid = 'e'.repeat(40);
 	await run(h.args);
 
 	assert.deepEqual(h.graphql.mock.calls.filter(call => call.arguments[0].includes('resolveReviewThread')), []);
 	assert.equal(h.createReview.mock.callCount(), 0);
-	assert.equal(fetch.mock.callCount(), 0);
-	assert.deepEqual(apiCalls(h), { listFiles: 0, contents: [] });
+	assert.equal(h.paginate.mock.callCount(), 0);
 	assert.deepEqual(h.info.mock.calls.map(call => call.arguments[0]), [
 		`Comment Cop: skipped event head ${'a'.repeat(40)}, pull request head is ${'e'.repeat(40)}.`,
 	]);
 
-	const current = visibilityHarness(false, [newer]);
+	const current = reviewHarness([newer]);
 	await run(current.args);
 	assert.equal(current.graphql.mock.calls.filter(call => call.arguments[0].includes('resolveReviewThread')).length, 1);
 });
+
+/** @param {import('node:test').TestContext} t */
+function gitOrigin(t) {
+	const directory = mkdtempSync(join(tmpdir(), 'comment-cop-'));
+	t.after(() => rmSync(directory, { recursive: true, force: true }));
+	const origin = join(directory, 'origin');
+	mkdirSync(origin);
+	/** @param {string[]} args */
+	const git = args =>
+		execFileSync('git', ['-C', origin, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+	git(['init', '--quiet', '--initial-branch=master', '--template=']);
+	for (
+		const [key, value] of [
+			['user.name', 'Test'],
+			['user.email', 'test@example.invalid'],
+			['commit.gpgsign', 'false'],
+			['core.hooksPath', join(directory, 'no-hooks')],
+		]
+	) {
+		git(['config', key, value]);
+	}
+	/** @param {{[name: string]: string}} files */
+	const commit = files => {
+		for (const [name, source] of Object.entries(files)) {
+			mkdirSync(dirname(join(origin, name)), { recursive: true });
+			writeFileSync(join(origin, name), source);
+		}
+		git(['add', '--all']);
+		git(['commit', '--quiet', '--allow-empty', '--message', 'Change']);
+		return git(['rev-parse', 'HEAD']);
+	};
+	/** @param {string} baseSha @param {string} headSha @param {number} [maxBuffer] */
+	const read = (baseSha, headSha, maxBuffer) =>
+		readPullRequestFiles({ directory: join(directory, 'work'), repositoryUrl: origin, baseSha, headSha, maxBuffer });
+	return { directory, git, commit, read };
+}
+
+test('reads a fork diff through Git objects without checking out pull request code', t => {
+	const { directory, git, commit, read } = gitOrigin(t);
+	const ancestor = commit({ 'shared.md': 'Initial text.\n' });
+	const baseSha = commit({ 'base-only.md': 'Base branch update.\n' });
+	git(['checkout', '--quiet', '-b', 'contribution', ancestor]);
+	const path = '[special] with spaces.md';
+	const source = '```go\n// That said, example code is excluded.\n```\n\nThat said, scan this prose.\n';
+	const first = read(baseSha, commit({ [path]: source, 'vendor/lib.go': '// That said, vendored.\n' }));
+	assert.deepEqual(first.map(file => [file.path, file.source]), [[path, source]]);
+	assert.deepEqual(groupsFromPatch(path, first[0].patch, source).map(group => group.start), [5]);
+	assert.deepEqual(read(baseSha, git(['rev-parse', 'HEAD'])), first);
+	const objects = join(directory, 'work', 'repository.git');
+	assert.equal(git(['--git-dir', objects, 'rev-parse', '--is-bare-repository']), 'true');
+	assert.doesNotMatch(readFileSync(join(objects, 'config'), 'utf8'), /extraheader|token|\[remote/);
+	git(['rm', '--quiet', path]);
+	const updated = read(baseSha, commit({ 'replacement.md': 'Moreover, scan the replacement.\n' }));
+	assert.deepEqual(updated.map(file => file.path), ['replacement.md']);
+});
+
+test('rejects an invalid Git revision before fetching', () => {
+	const options = {
+		directory: 'unused',
+		repositoryUrl: 'unused',
+		baseSha: '--upload-pack=bad',
+		headSha: 'a'.repeat(40),
+	};
+	assert.throws(() => readPullRequestFiles(options), /full Git commit SHA/);
+});
+
+test('reads every source and patch in a large diff with Unicode and binary files', t => {
+	const { commit, read } = gitOrigin(t);
+	const baseSha = commit({});
+	/** @type {{[name: string]: string}} */
+	const expected = { '[binary] with spaces.md': 'Binary\0content\n' };
+	for (let index = 0; index < 1_000; index++) {
+		expected[`file-${String(index).padStart(4, '0')}.md`] =
+			`That said, café 😀 ${index}.\n\ndiff --git this is prose\n`;
+	}
+	const files = read(baseSha, commit({ ...expected, 'unsupported.txt': 'Not a scanned file.' }));
+	assert.deepEqual(Object.fromEntries(files.map(file => [file.path, file.source])), expected);
+	for (const { path, patch, source } of files.filter(file => file.path.startsWith('file-'))) {
+		assert.deepEqual(groupsFromPatch(path, patch, source).map(group => group.start), [1]);
+	}
+});
+
+const unicodeLine = 'That said, café 😀.\n';
+/** @param {string} first */
+const blobs = first =>
+	Object.fromEntries([0, 1, 2, 3].map(index => [`file-${index}.md`, first + unicodeLine.repeat(399)]));
+for (
+	const [scenario, base, head] of /** @type {Array<[string, {[name: string]: string}, {[name: string]: string}]>} */ ([
+		['unsupported patch', {}, { 'small.md': unicodeLine, 'unsupported.txt': unicodeLine.repeat(4_000) }],
+		['combined blobs', blobs('Old text.\n'), blobs(unicodeLine)],
+		['single patch and blob', {}, { 'large.md': unicodeLine.repeat(4_000) }],
+	])
+) {
+	test(`reads scanned files beyond the subprocess buffer limit: ${scenario}`, t => {
+		const { directory, commit, read } = gitOrigin(t);
+		const files = read(commit(base), commit(head), 16 * 1_024);
+		const scanned = Object.entries(head).filter(([name]) => name.endsWith('.md'));
+		assert.deepEqual(files.map(({ path, source }) => [path, source]), scanned);
+		for (const { path, patch, source } of files) {
+			const before = (base[path] ?? '').split('\n');
+			assert.deepEqual(
+				patch.split('\n').filter(row => row.startsWith('+') && !row.startsWith('+++')).map(row => row.slice(1)),
+				source.trimEnd().split('\n').filter((row, index) => row !== before[index]),
+			);
+		}
+		assert.deepEqual(readdirSync(join(directory, 'work')), ['repository.git']);
+	});
+}
