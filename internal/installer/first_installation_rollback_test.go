@@ -91,6 +91,7 @@ type firstInstallationTestBackend struct {
 	t              *testing.T
 	layout         firstInstallationTestLayout
 	stopFailure    error
+	unloadFailure  error
 	recoverySteps  []string
 	executableData string
 }
@@ -125,7 +126,7 @@ func (backend *firstInstallationTestBackend) unloadRemovedServiceUnit(context.Co
 		backend.t.Errorf("systemd reloaded before the unit was removed: %v", err)
 	}
 	backend.recoverySteps = append(backend.recoverySteps, "unload")
-	return nil
+	return backend.unloadFailure
 }
 
 func (backend *firstInstallationTestBackend) write(path, contents string) {
@@ -367,6 +368,22 @@ func TestFailedFirstInstallationRollbackRetainsItsBackup(t *testing.T) {
 	}
 	assertPathsPresent(t, layout.unit)
 	if !slices.Equal(backend.recoverySteps, []string{"stop"}) {
+		t.Fatalf("recovery steps = %q", backend.recoverySteps)
+	}
+}
+
+func TestFailedUnitUnloadAfterTheFirstInstallationRollbackDiscardsItsBackup(t *testing.T) {
+	t.Parallel()
+	layout := newFirstInstallationTestLayout(t)
+	backend := newFirstInstallationTestBackend(t, layout, "Wait for stable proxy readiness")
+	backend.unloadFailure = errInjectedUninstallStep
+	err := layout.plan().Execute(t.Context(), backend)
+	if !errors.Is(err, errInjectedPlanStep) || !errors.Is(err, errInjectedUninstallStep) || !errors.Is(err, errRestoredInstallationServiceFailed) {
+		t.Fatalf("error: %v", err)
+	}
+	assertPathsAbsent(t, layout.managedPaths()...)
+	assertNoInstallationRecoveryDirectory(t, layout.stateDir)
+	if !slices.Equal(backend.recoverySteps, []string{"stop", "unload"}) {
 		t.Fatalf("recovery steps = %q", backend.recoverySteps)
 	}
 }

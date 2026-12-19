@@ -19,6 +19,8 @@ import (
 
 var errUnsupportedRecoveryFile = errors.New("installation recovery supports only files, directories and symlinks")
 
+var errRestoredInstallationServiceFailed = errors.New("installation recovery restored the previous files and removed its backup, then the restored service failed")
+
 // InstallationTransaction finalizes a replacement or a first installation.
 // Its zero value finalizes nothing.
 type InstallationTransaction struct {
@@ -278,11 +280,13 @@ func (snapshot installationSnapshot) rollBack(ctx context.Context, cause error, 
 	for _, recoverStep := range []func(context.Context) error{
 		stop,
 		func(context.Context) error { return snapshot.restore() },
-		recoverService,
 	} {
 		if err := recoverStep(recovery); err != nil {
 			return errors.Join(cause, fmt.Errorf("installation recovery failed; backup retained at %s: %w", snapshot.directory, err))
 		}
+	}
+	if err := recoverService(recovery); err != nil {
+		return errors.Join(cause, fmt.Errorf("%w: %w", errRestoredInstallationServiceFailed, err), snapshot.discard())
 	}
 	return nil
 }

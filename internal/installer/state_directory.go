@@ -3,6 +3,7 @@ package installer
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,11 @@ func removeStateFiles(root *os.Root, configPath string, options UninstallOptions
 	if err := removeRecoveryCopies(root); err != nil {
 		return err
 	}
+	if !options.KeepConfig {
+		if err := removeInstallationRecoveryDirectories(root); err != nil {
+			return err
+		}
+	}
 	for _, name := range ownedStateDirectories(options.KeepConfig) {
 		if err := root.RemoveAll(name); err != nil {
 			return fmt.Errorf("remove installation directory %s: %w", name, err)
@@ -172,6 +178,22 @@ func removeRecoveryCopies(root *os.Root) error {
 		}
 	}
 
+	return nil
+}
+
+func removeInstallationRecoveryDirectories(root *os.Root) error {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return fmt.Errorf("read state directory: %w", err)
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".install-recovery-") {
+			continue
+		}
+		if err := root.RemoveAll(entry.Name()); err != nil {
+			return fmt.Errorf("remove installation recovery directory %s: %w", entry.Name(), err)
+		}
+	}
 	return nil
 }
 

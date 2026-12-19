@@ -80,6 +80,80 @@ func TestPurgeRemovesOwnedStateOnly(t *testing.T) {
 	}
 }
 
+func TestPurgeRemovesLeftoverInstallationRecoveryDirectories(t *testing.T) {
+	t.Parallel()
+	for name, keepConfig := range map[string]bool{"purge": false, "uninstall saving the configuration": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			root := stateRoot(t, directory)
+			leftovers := []string{".install-recovery-3845566867", ".install-recovery-12"}
+			populateState(t, root,
+				[]string{"bin", leftovers[0], leftovers[1], leftovers[1] + "/7"},
+				[]string{"bin/udm-iptv", "config.json", lockName, leftovers[0] + "/0", leftovers[1] + "/7/program"})
+			remover := uninstaller{
+				root: root, stateDir: directory, configPath: filepath.Join(directory, "config.json"),
+				options: UninstallOptions{KeepConfig: keepConfig},
+			}
+			if err := remover.removeInstallationState(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if keepConfig {
+				assertStatePresent(t, root, append([]string{"config.json", lockName}, leftovers...))
+				return
+			}
+			entries, err := os.ReadDir(directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			if !slices.Equal(names, []string{lockName}) {
+				t.Fatalf("state directory after purge: %q", names)
+			}
+		})
+	}
+}
+
+func TestPurgeReportsAnUnreadableStateDirectory(t *testing.T) {
+	t.Parallel()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeInstallationRecoveryDirectories(root); err == nil {
+		t.Fatal("purge read a closed state directory")
+	}
+}
+
+func TestPurgeReportsAnUnremovableInstallationRecoveryDirectory(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	directory := t.TempDir()
+	root := stateRoot(t, directory)
+	locked := ".install-recovery-1/0"
+	populateState(t, root, []string{".install-recovery-1", locked}, []string{locked + "/program"})
+	if err := root.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(filepath.Join(directory, locked), 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := removeStateFiles(root, filepath.Join(directory, "config.json"), UninstallOptions{}); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("error: %v", err)
+	}
+	assertStatePresent(t, root, []string{locked + "/program"})
+}
+
 func TestRejectUnsafeStatePaths(t *testing.T) {
 	for _, path := range []string{"", ".", "relative", "/", "/data", "/tmp", "/etc", "/usr/local", "/var/lib", "/home/user", "/root", "/data/iptv/..", "/data//iptv"} {
 		if err := ValidateStatePath(path); err == nil {

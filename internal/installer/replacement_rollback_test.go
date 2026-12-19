@@ -16,7 +16,8 @@ var installedPackageRecord = PackageRecord{Status: "installed", Version: "5.1.0"
 type replacementTestBackend struct {
 	*firstInstallationTestBackend
 
-	packageRecord PackageRecord
+	packageRecord  PackageRecord
+	restartFailure error
 }
 
 func newReplacementTestBackend(t *testing.T, layout firstInstallationTestLayout, packageRecord PackageRecord, failingStage string) replacementTestBackend {
@@ -35,7 +36,7 @@ func (backend replacementTestBackend) Begin(_ context.Context, plan Plan) (Insta
 
 func (backend replacementTestBackend) restartRestoredService(context.Context) error {
 	backend.recoverySteps = append(backend.recoverySteps, "restart")
-	return nil
+	return backend.restartFailure
 }
 
 func (layout firstInstallationTestLayout) installReplacedInstallation(t *testing.T) {
@@ -114,6 +115,25 @@ func TestFailedReplacementRestoresTheInstallationAndExplainsTheExecutable(t *tes
 				t.Fatalf("recovery steps = %q", backend.recoverySteps)
 			}
 		})
+	}
+}
+
+func TestFailedRestartOfTheRestoredPackageReplacementDiscardsItsSnapshot(t *testing.T) {
+	t.Parallel()
+	layout := newFirstInstallationTestLayout(t)
+	layout.installReplacedInstallation(t)
+	backend := newReplacementTestBackend(t, layout, installedPackageRecord, "Reload systemd, enable and restart service")
+	backend.restartFailure = errInjectedUninstallStep
+	err := layout.replacementPlan().Execute(t.Context(), backend)
+	for _, want := range []error{errInjectedPlanStep, errInjectedUninstallStep, errRestoredInstallationServiceFailed, errRecoveryRestoresThePackagedExecutable} {
+		if !errors.Is(err, want) {
+			t.Fatalf("error lacks %q: %v", want, err)
+		}
+	}
+	assertReplacedInstallationRestored(t, layout, "installed v5")
+	assertNoInstallationRecoveryDirectory(t, layout.stateDir)
+	if !slices.Equal(backend.recoverySteps, []string{"stop", "restart"}) {
+		t.Fatalf("recovery steps = %q", backend.recoverySteps)
 	}
 }
 

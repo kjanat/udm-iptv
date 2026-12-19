@@ -156,6 +156,51 @@ func TestFailedRecoveryKeepsSnapshot(t *testing.T) {
 	assertRecoveryFixture(t, snapshot.entry(0), "previous", filemode.Executable)
 }
 
+func TestFailedRestartAfterRestoreDiscardsSnapshot(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "binary")
+	writeRecoveryFixture(t, path, "previous", filemode.Executable)
+	snapshot, err := snapshotInstallation(directory, []string{path}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRecoveryFixture(t, path, "rejected", filemode.SharedFile)
+	err = snapshot.finish(t.Context(), errInjectedPlanStep, func(context.Context) error { return nil }, func(context.Context) error {
+		return errInjectedUninstallStep
+	})
+	if !errors.Is(err, errInjectedPlanStep) || !errors.Is(err, errInjectedUninstallStep) || !errors.Is(err, errRestoredInstallationServiceFailed) {
+		t.Fatalf("lost failure causes: %v", err)
+	}
+	assertRecoveryFixture(t, path, "previous", filemode.Executable)
+	if _, err := os.Stat(snapshot.directory); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restored installation left its backup: %v", err)
+	}
+}
+
+func TestFailedRestoreKeepsSnapshot(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	restored, lost := filepath.Join(directory, "binary"), filepath.Join(directory, "config")
+	writeRecoveryFixture(t, restored, "previous", filemode.Executable)
+	writeRecoveryFixture(t, lost, "previous configuration", filemode.PrivateFile)
+	snapshot, err := snapshotInstallation(directory, []string{restored, lost}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(snapshot.entry(1)); err != nil {
+		t.Fatal(err)
+	}
+	err = snapshot.finish(t.Context(), errInjectedPlanStep, func(context.Context) error { return nil }, func(context.Context) error {
+		t.Fatal("restarted after failed restore")
+		return nil
+	})
+	if !errors.Is(err, errInjectedPlanStep) || !errors.Is(err, os.ErrNotExist) || errors.Is(err, errRestoredInstallationServiceFailed) {
+		t.Fatalf("lost failure causes: %v", err)
+	}
+	assertRecoveryFixture(t, snapshot.entry(0), "previous", filemode.Executable)
+}
+
 func TestSuccessfulReplacementDiscardsSnapshotWithoutRecovery(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
