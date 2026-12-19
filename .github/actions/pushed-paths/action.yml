@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://www.schemastore.org/github-action.json
 ---
 name: Pushed paths
-description: Report whether the pushed range changed a path that matches a pattern
+description: Report whether the pushed range, or the whole pull request, changed a path that matches a pattern
 inputs:
   pattern:
     description: Extended regular expression matched against each changed path
@@ -20,8 +20,8 @@ runs:
       id: classify
       shell: bash
       env:
-        BEFORE: ${{ github.event.before }}
-        AFTER: ${{ github.event.after || github.sha }}
+        BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        AFTER: ${{ github.event.pull_request && github.sha || github.event.after || github.sha }}
         PATTERN: ${{ inputs.pattern }}
       run: |
         matched=true
