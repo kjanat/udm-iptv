@@ -91,7 +91,7 @@ collisions with resources absent from the recorded lease are refused.
 
 ## Upgrade from v4
 
-On v4.3.2:
+On v4.4.0:
 
 ```sh
 udm-iptv upgrade --prerelease

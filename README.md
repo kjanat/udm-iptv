@@ -33,7 +33,7 @@ Missing system proxies use preserved binaries and libraries offline.
 
 ### Upgrade from v4
 
-On v4.3.2, upgrade to the Go preview with:
+On v4.4.0, upgrade to the Go preview with:
 
 ```sh
 udm-iptv upgrade --prerelease
