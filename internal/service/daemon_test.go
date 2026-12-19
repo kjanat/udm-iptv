@@ -128,6 +128,112 @@ func TestChildExitDuringShutdownIsNotAFailure(t *testing.T) {
 	}
 }
 
+var errNetworkLost = errors.New("network lost")
+
+func unregisteredProxyInterfaceConfiguration() config.Config {
+	value := config.Default()
+	value.WAN.Interface = "udmiptvwan0"
+	value.LAN.Interfaces = []string{"udmiptvlan0"}
+
+	return value
+}
+
+func TestSupervisedFailureDuringProxyInterfaceWaitReportsItsOwnCause(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		fail func(sources supervised, network chan<- error)
+		want error
+	}{
+		"proxy exit": {
+			fail: func(sources supervised, _ chan<- error) {
+				sources.proxy.err = errStopFailed
+				close(sources.proxy.done)
+			},
+			want: errStopFailed,
+		},
+		"DHCP exit": {
+			fail: func(sources supervised, _ chan<- error) { close(sources.dhcp.done) },
+			want: errProcessExited,
+		},
+		"network failure": {
+			fail: func(_ supervised, network chan<- error) { network <- errNetworkLost },
+			want: errNetworkLost,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			network := make(chan error, 1)
+			sources := supervised{
+				program: "improxy",
+				config:  unregisteredProxyInterfaceConfiguration(),
+				proxy:   &managedProcess{done: make(chan struct{})},
+				dhcp:    &managedProcess{done: make(chan struct{})},
+				network: network,
+			}
+			var output strings.Builder
+			application := &Daemon{Err: &output}
+			time.AfterFunc(2*signalGrace, func() { test.fail(sources, network) })
+			started := time.Now()
+			err := application.supervise(t.Context(), sources)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("supervise = %v, want %v", err, test.want)
+			}
+			if elapsed := time.Since(started); elapsed >= proxyInterfaceTimeout {
+				t.Fatalf("supervise noticed the failure after %s", elapsed)
+			}
+			if strings.Contains(output.String(), "Proxy interface registration failed") {
+				t.Fatalf("supervise blamed the proxy interfaces: %q", output.String())
+			}
+		})
+	}
+}
+
+func TestProxyInterfaceWaitOutcomes(t *testing.T) {
+	t.Parallel()
+	idle := func() supervised {
+		return supervised{config: unregisteredProxyInterfaceConfiguration(), proxy: &managedProcess{done: make(chan struct{})}}
+	}
+	t.Run("registered", func(t *testing.T) {
+		t.Parallel()
+		calls := 0
+		err := (&Daemon{}).waitForProxyInterfaceRegistrationOrSupervisedFailure(t.Context(), idle(), time.Second, func() error {
+			calls++
+			if calls == 1 {
+				return errDownstreamNotReady
+			}
+			return nil
+		})
+		if err != nil || calls != 2 {
+			t.Fatalf("calls=%d error=%v", calls, err)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		t.Parallel()
+		var output strings.Builder
+		err := (&Daemon{Err: &output}).waitForProxyInterfaceRegistrationOrSupervisedFailure(t.Context(), idle(), time.Millisecond, func() error {
+			return errDownstreamNotReady
+		})
+		if !errors.Is(err, errDownstreamNotReady) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout lost its cause: %v", err)
+		}
+		if !strings.Contains(output.String(), "Proxy interface registration failed") || !strings.Contains(output.String(), "Kernel multicast interface ") {
+			t.Fatalf("timeout logged no kernel multicast tables: %q", output.String())
+		}
+	})
+	t.Run("stopping", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(signalGrace, cancel)
+		var output strings.Builder
+		err := (&Daemon{Err: &output}).waitForProxyInterfaceRegistrationOrSupervisedFailure(ctx, idle(), time.Minute, func() error {
+			return errDownstreamNotReady
+		})
+		if err != nil || output.Len() != 0 {
+			t.Fatalf("stop during the wait reported %v, logged %q", err, output.String())
+		}
+	})
+}
+
 func TestProxyArgumentsKeepImproxyBelowPacketTrace(t *testing.T) {
 	t.Parallel()
 	value := config.Default()

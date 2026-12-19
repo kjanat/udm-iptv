@@ -232,13 +232,10 @@ func (application *Daemon) supervise(ctx context.Context, sources supervised) er
 	if err := sources.settle(ctx); err != nil {
 		return err
 	}
-	if err := waitProxyCheck(ctx, proxyInterfaceTimeout, func() error {
+	if err := application.waitForProxyInterfaceRegistrationOrSupervisedFailure(ctx, sources, proxyInterfaceTimeout, func() error {
 		return InspectProxyInterfaces(sources.config).Check()
 	}); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return application.proxyInterfaceFailure(sources.config, err)
+		return err
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -267,6 +264,33 @@ func (sources supervised) settle(ctx context.Context) error {
 	case <-time.After(signalGrace):
 	}
 	return nil
+}
+
+func (application *Daemon) waitForProxyInterfaceRegistrationOrSupervisedFailure(ctx context.Context, sources supervised, timeout time.Duration, check func() error) error {
+	deadline, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(healthCheckInterval)
+	defer ticker.Stop()
+	for {
+		err := check()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-sources.proxy.done:
+			return sources.proxyStopped(ctx)
+		case <-processDone(sources.dhcp):
+			return sources.dhcpStopped(ctx)
+		case cause := <-sources.network:
+			return networkFailed(ctx, cause)
+		case <-deadline.Done():
+			if ctx.Err() != nil {
+				return nil
+			}
+			return application.proxyInterfaceFailure(sources.config, errors.Join(err, fmt.Errorf("wait for proxy interfaces: %w", deadline.Err())))
+		case <-ticker.C:
+		}
+	}
 }
 
 func (application *Daemon) monitorProxy(ctx context.Context, sources supervised) error {
