@@ -18,18 +18,24 @@ import (
 	"github.com/kjanat/udm-iptv/internal/filemode"
 )
 
-const (
-	legacyPackageURL = "https://github.com/kjanat/udm-iptv/releases/download/v4.3.2/udm-iptv_4.3.2_all.deb"
-	legacyPackageSHA = "5f8e8fee4602dcc37c8568787408ea530ab05bd7f061d75ca6da8c155a9986e6"
-	legacyPackageMax = 1 << 20
-)
+type publishedPackage struct {
+	tag, asset, sha256 string
+	maxBytes           int64
+}
+
+var legacyPackage = publishedPackage{
+	tag:      "v4.4.0",
+	asset:    "udm-iptv_4.4.0_all.deb",
+	sha256:   "c8f0679963232b7b71ecb5a1ccfdc95f6ea1dff3cfda03582ffa21edd3e075b6",
+	maxBytes: 1 << 20,
+}
 
 // Unlike the package-version upgrade test, this installs the published shell
 // implementation. Its running proxy, unmarked VLAN and unmarked NAT rules must
 // all cross the actual dpkg maintainer-script boundary into the Go service.
 func TestFirmwareLegacyPackageUpgrade(t *testing.T) {
 	from, _ := firmwareImages(t)
-	packagePath := downloadLegacyPackage(t)
+	packagePath := downloadPublishedPackage(t, legacyPackage)
 	h := newFirmwareHarness(t)
 	h.requirePersistenceContract(from)
 	name := h.id + "-v4-upgrade"
@@ -60,11 +66,12 @@ func TestFirmwareLegacyPackageUpgrade(t *testing.T) {
 	h.assertLegacyMigration(name)
 }
 
-func downloadLegacyPackage(t *testing.T) string {
+func downloadPublishedPackage(t *testing.T, published publishedPackage) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, legacyPackageURL, nil)
+	url := "https://github.com/kjanat/udm-iptv/releases/download/" + published.tag + "/" + published.asset
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,19 +85,20 @@ func downloadLegacyPackage(t *testing.T) string {
 		}
 	}()
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("download v4.3.2 package: %s", response.Status)
+		t.Fatalf("download %s from %s: %s", published.asset, published.tag, response.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, legacyPackageMax+1))
+	data, err := io.ReadAll(io.LimitReader(response.Body, published.maxBytes+1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(data) > legacyPackageMax || fmt.Sprintf("%x", sha256.Sum256(data)) != legacyPackageSHA {
-		t.Fatalf("published v4.3.2 package does not match pinned SHA256 %s", legacyPackageSHA)
+	if int64(len(data)) > published.maxBytes || fmt.Sprintf("%x", sha256.Sum256(data)) != published.sha256 {
+		t.Fatalf("published %s from %s does not match pinned SHA256 %s", published.asset, published.tag, published.sha256)
 	}
-	path := filepath.Join(t.TempDir(), "udm-iptv_4.3.2_all.deb")
+	path := filepath.Join(t.TempDir(), published.asset)
 	if err := atomicfile.Write(path, data, filemode.PrivateFile); err != nil {
 		t.Fatal(err)
 	}
+
 	return path
 }
 
@@ -106,7 +114,7 @@ func (h *firmwareHarness) installLegacyPackage(name string) {
 	h.inside(name, "apt-get", "update")
 	h.inside(name, "apt-get", "install", "-y", "dialog")
 	h.aptInstall(name, "/root/legacy.deb")
-	h.inside(name, "sh", "-ec", `test "$(dpkg-query -W -f='${Version}' udm-iptv)" = 4.3.2
+	h.inside(name, "sh", "-ec", `test "$(dpkg-query -W -f='${Version}' udm-iptv)" = 4.4.0
 test -x /usr/lib/udm-iptv/udm-iptvd
 test ! -e /usr/share/udm-iptv/go-package
 test ! -e /data/udm-iptv/config.json
@@ -118,6 +126,7 @@ IPTV_WAN_VLAN_MAC="02:00:00:00:04:32"
 IPTV_WAN_DHCP="true"
 IPTV_WAN_DHCP_OPTIONS="-O staticroutes -V IPTV_RG"
 IPTV_WAN_RANGES="213.75.0.0/16 217.166.0.0/16 195.121.0.0/16"
+IPTV_WAN_RANGES_GW_DEST="true"
 IPTV_LAN_INTERFACES="br0"
 IPTV_IGMPPROXY_PROGRAM="improxy"
 IPTV_IGMPPROXY_IGMP_VERSION="2"
@@ -170,7 +179,7 @@ func (h *firmwareHarness) assertLegacyMigration(name string) {
 	h.t.Helper()
 	h.assertSettings(name, map[string]string{
 		"wan-interface": "eth8", "wan-vlan": "4", "iptv-interface": "iptv",
-		"vlan-mac": "02:00:00:00:04:32", "dhcp": "true", "lan-interface": "br0",
+		"vlan-mac": "02:00:00:00:04:32", "dhcp": "true", "dhcp-routes": "nat-destinations", "lan-interface": "br0",
 		"proxy": "improxy", "igmp-version": "2", "quickleave": "true", "debug": "true",
 	})
 	h.assertLease(name)
