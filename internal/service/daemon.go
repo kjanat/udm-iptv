@@ -97,8 +97,8 @@ func (application *Daemon) Run(parent context.Context) (result error) {
 		return fmt.Errorf("prepare IPv6 multicast: %w", err)
 	}
 	defer func() {
-		removed, _ := network.RemoveNAT(value)
-		application.logRemovedNAT(context.WithoutCancel(ctx), removed)
+		removed, err := network.RemoveNAT(value)
+		result = errors.Join(result, application.reportNATRelease(context.WithoutCancel(ctx), removed, err))
 	}()
 	var dhcp *managedProcess
 	defer func() { result = errors.Join(result, dhcp.stop()) }()
@@ -178,6 +178,17 @@ func claimNetwork(value config.Config) (netlink.Link, Owner, func() error, error
 
 		return errors.Join(network.RemoveStaticRoutes(link), network.RemoveLink(value, link), release())
 	}, nil
+}
+
+// reportNATRelease logs the NAT rules a stop removed and returns the failure
+// to remove the rest.
+func (application *Daemon) reportNATRelease(ctx context.Context, removed []network.NATRule, err error) error {
+	application.logRemovedNAT(ctx, removed)
+	if err != nil {
+		return fmt.Errorf("remove NAT rules on stop: %w", err)
+	}
+
+	return nil
 }
 
 // iptables discards a rule's counters with the rule.

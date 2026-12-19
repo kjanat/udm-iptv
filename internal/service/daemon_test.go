@@ -13,6 +13,7 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"github.com/kjanat/udm-iptv/internal/config"
+	"github.com/kjanat/udm-iptv/internal/network"
 )
 
 var errStopFailed = errors.New("stop failed")
@@ -147,5 +148,24 @@ func TestProxyArgumentsKeepImproxyBelowPacketTrace(t *testing.T) {
 	value.Proxy.Program = config.ProxyIgmpproxy
 	if got := strings.Join(proxyArguments(value), " "); !strings.Contains(got, "-n -d -v") {
 		t.Fatalf("igmpproxy debug arguments = %q", got)
+	}
+}
+
+var errNATDelete = errors.New("iptables: Bad rule")
+
+func TestStopReportsNATRulesItCouldNotRemove(t *testing.T) {
+	t.Parallel()
+	var output strings.Builder
+	application := &Daemon{Out: &output}
+	removed := []network.NATRule{{Destination: "213.75.0.0/16", Managed: true}}
+	err := application.reportNATRelease(t.Context(), removed, errNATDelete)
+	if !errors.Is(err, errNATDelete) || !strings.Contains(err.Error(), "remove NAT rules on stop") {
+		t.Fatalf("NAT release error = %v", err)
+	}
+	if !strings.Contains(output.String(), "NAT rule removed: ") {
+		t.Fatalf("removed rules not logged: %q", output.String())
+	}
+	if err := application.reportNATRelease(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
 	}
 }
