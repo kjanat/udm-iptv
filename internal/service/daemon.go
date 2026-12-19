@@ -187,10 +187,10 @@ func claimNetwork(value config.Config) (claimedNetwork, func() error, error) {
 	}
 
 	return claimedNetwork{link: link, owner: owner, static: static}, func() error {
-		removeIgnoringError(filepath.Join(runtimeDir, ownerFile))
+		removeOwnerFile := removeOwner(runtimeDir)
 		removeStatic := static.release(func(ownership *network.StaticOwnership) error { return network.RemoveStatic(link, ownership) })
 
-		return errors.Join(removeStatic, network.RemoveLink(value, link), release())
+		return errors.Join(removeOwnerFile, removeStatic, network.RemoveLink(value, link), release())
 	}, nil
 }
 

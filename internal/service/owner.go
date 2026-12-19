@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	runtimeDir = "/run/udm-iptv"
-	lockFile   = "daemon.lock"
-	ownerFile  = "owner.json"
+	runtimeDir    = "/run/udm-iptv"
+	lockFile      = "daemon.lock"
+	ownerFile     = "owner.json"
+	ownerLockFile = "owner.lock"
 	// OwnerEnvironment carries the owning run's token to the DHCP client and its hook.
 	OwnerEnvironment = "UDM_IPTV_OWNER"
 	ownerTokenBytes  = 16
@@ -93,11 +94,47 @@ func writeOwner(dir string, owner Owner) error {
 	if err != nil {
 		return fmt.Errorf("encode the daemon owner record: %w", err)
 	}
+	unlock, err := lockOwnerFileExclusively(dir)
+	if err != nil {
+		return fmt.Errorf("write the daemon owner file: %w", err)
+	}
 	if err := atomicfile.Write(filepath.Join(dir, ownerFile), data, filemode.SharedFile); err != nil {
-		return fmt.Errorf("write the daemon owner record: %w", err)
+		return errors.Join(fmt.Errorf("write the daemon owner file: %w", err), unlock())
 	}
 
-	return nil
+	return unlock()
+}
+
+func removeOwner(dir string) error {
+	unlock, err := lockOwnerFileExclusively(dir)
+	if err != nil {
+		return fmt.Errorf("remove the daemon owner file: %w", err)
+	}
+	removeIgnoringError(filepath.Join(dir, ownerFile))
+
+	return unlock()
+}
+
+func lockOwnerFileExclusively(dir string) (func() error, error) {
+	return lockOwnerFile(dir, unix.O_CREAT, unix.LOCK_EX)
+}
+
+func lockOwnerFileShared(dir string) (func() error, error) {
+	return lockOwnerFile(dir, 0, unix.LOCK_SH)
+}
+
+func lockOwnerFile(dir string, openFlags, operation int) (func() error, error) {
+	path := filepath.Join(dir, ownerLockFile)
+	fd, err := unix.Open(path, openFlags|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, filemode.PrivateFile)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	if err := unix.Flock(fd, operation); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err), file.Close())
+	}
+
+	return file.Close, nil
 }
 
 // ReadOwner reads the record of the daemon run that holds the IPTV network.
@@ -119,12 +156,33 @@ func readOwner(dir string) (Owner, error) {
 	return owner, nil
 }
 
-// HookOwnership reports whether a DHCP hook invoked with token belongs to the
-// daemon run that currently holds the IPTV network.
-func HookOwnership(token string) (bool, error) {
-	owner, err := ReadOwner()
+// ApplyWhileHookOwnsNetwork runs apply when a DHCP hook invoked with token
+// belongs to the daemon run that holds the IPTV network, and reports whether
+// it ran. A daemon run waits for apply to return before it writes or removes
+// the owner file.
+func ApplyWhileHookOwnsNetwork(token string, apply func() error) (bool, error) {
+	return applyWhileHookOwnsNetwork(runtimeDir, token, apply)
+}
 
-	return hookAllowed(owner, err, token)
+func applyWhileHookOwnsNetwork(dir, token string, apply func() error) (bool, error) {
+	unlock, err := lockOwnerFileShared(dir)
+	// A daemon run of an older release creates no owner lock file.
+	if errors.Is(err, os.ErrNotExist) {
+		unlock, err = func() error { return nil }, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("identify the owner of the IPTV network: %w", err)
+	}
+	owner, readErr := readOwner(dir)
+	allowed, err := hookAllowed(owner, readErr, token)
+	if err != nil {
+		return false, errors.Join(fmt.Errorf("identify the owner of the IPTV network: %w", err), unlock())
+	}
+	if !allowed {
+		return false, unlock()
+	}
+
+	return true, errors.Join(apply(), unlock())
 }
 
 // A client without a token was started by a daemon from before run ownership.

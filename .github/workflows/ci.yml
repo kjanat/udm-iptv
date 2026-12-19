@@ -54,7 +54,11 @@ jobs:
               privileged: true,
             }
           - { package: service, test: "TestProxy(IGMPProxyConfigurationFollowsSettingsOnly|ConfigurationDirectoryIsPrivate)", privileged: true }
-          - { package: cli, test: "TestDelayedDHCPHookOfAnEarlierDaemonRunLeavesTheOwningRunsLeaseUntouched", privileged: true }
+          - {
+              package: cli,
+              test: "(TestDelayedDHCPHookOfAnEarlierDaemonRunLeavesTheOwningRunsLeaseUntouched|TestDHCPHookPastItsOwnershipCheckFinishesBeforeTheNextDaemonRunClaimsTheNetwork)",
+              privileged: true,
+            }
     steps:
       - *Checkout
       - parallel:

@@ -11,6 +11,7 @@ import (
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/config/configtest"
 	"github.com/kjanat/udm-iptv/internal/network"
+	"github.com/kjanat/udm-iptv/internal/service"
 )
 
 func TestRecoverableDHCPHooksDoNotReportExceptions(t *testing.T) {
@@ -40,6 +41,19 @@ func TestRecoverableDHCPHooksDoNotReportExceptions(t *testing.T) {
 				t.Fatalf("expected warning without exception: %s", reported)
 			}
 		})
+	}
+}
+
+func TestDHCPHookNamesTheCallbackItFailedToHandle(t *testing.T) {
+	t.Setenv(service.OwnerEnvironment, "")
+	t.Setenv("interface", "")
+	directory := t.TempDir()
+	application := &Application{ConfigPath: filepath.Join(directory, "config.json"), StateDir: directory, Out: io.Discard, Err: io.Discard}
+	command := application.root()
+	command.SetArgs([]string{"dhcp-hook", "bound"})
+	err := command.Execute()
+	if err == nil || !strings.Contains(err.Error(), "handle the DHCP bound callback: read the DHCP lease from the environment") {
+		t.Fatalf("hook without a lease interface: %v", err)
 	}
 }
 

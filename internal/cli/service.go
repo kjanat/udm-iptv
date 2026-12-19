@@ -55,19 +55,31 @@ func (application *Application) dhcpHookCommand() *cobra.Command {
 // the configuration is unreadable.
 func (application *Application) runDHCPHook(ctx context.Context, action string, fallback config.RoutePolicy) error {
 	owner := os.Getenv(service.OwnerEnvironment)
-	allowed, err := service.HookOwnership(owner)
+	// These callbacks describe recoverable client events.
+	// udhcpc keeps trying until the daemon's deadline.
+	recoverable := action == "leasefail" || action == "nak"
+	allowed, err := service.ApplyWhileHookOwnsNetwork(owner, func() error {
+		if recoverable {
+			return nil
+		}
+
+		return applyLeaseFromEnvironment(action, owner, application.ConfigPath, fallback)
+	})
 	if err != nil {
-		return fmt.Errorf("identify the daemon run owning the IPTV network: %w", err)
+		return fmt.Errorf("handle the DHCP %s callback: %w", action, err)
 	}
 	if !allowed {
 		return application.staleHookWarning(ctx, action)
 	}
-	// These callbacks describe recoverable client events.
-	// udhcpc keeps trying until the daemon's deadline.
-	if action == "leasefail" || action == "nak" {
+	if recoverable {
 		return application.dhcpRetryWarning(ctx, action)
 	}
-	routing := leaseRoutingFromConfiguration(application.ConfigPath, fallback)
+
+	return nil
+}
+
+func applyLeaseFromEnvironment(action, owner, configPath string, fallback config.RoutePolicy) error {
+	routing := leaseRoutingFromConfiguration(configPath, fallback)
 	lease, err := network.LeaseFromEnvironment(action)
 	if err != nil {
 		return fmt.Errorf("read the DHCP lease from the environment: %w", err)

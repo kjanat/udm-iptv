@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,6 +31,8 @@ const (
 	daemonRunHelperProcessMarker = "process-daemon-run"
 	dhcpHookHelperProcessMarker  = "process-dhcp-hook"
 	daemonProcessWaitTimeout     = 10 * time.Second
+	processStatePoll             = 20 * time.Millisecond
+	procLocksPIDField            = 5
 	stalenessTestUplinkName      = "wan-test"
 	owningRunLeaseAddress        = "192.0.2.60/24"
 	owningRunLeaseRoute          = "203.0.113.0/24"
@@ -92,6 +95,205 @@ func TestDelayedDHCPHookOfAnEarlierDaemonRunLeavesTheOwningRunsLeaseUntouched(t 
 	assertHooksOfTheOwningRunStillApply(t, uplink, hook, owningOwner.Token)
 
 	stopDaemonRunProcess(t, owningRun)
+}
+
+func TestDHCPHookPastItsOwnershipCheckFinishesBeforeTheNextDaemonRunClaimsTheNetwork(t *testing.T) {
+	enterPrivateNetworkAndRuntimeNamespaces(t)
+	uplink := addVethUplinkWithCarrier(t, stalenessTestUplinkName)
+	configPath, stateDir := writeDHCPDaemonFixtureWithTheRealHook(t)
+	hook := udhcpcHookInvocation{hookPath: filepath.Join(stateDir, "bin", "udhcpc-hook"), configPath: configPath, stateDir: stateDir}
+
+	stoppingRun := startDaemonRunProcess(t, configPath, stateDir)
+	waitDaemonRunStartedProxy(t, stoppingRun)
+	pausedHook := hook.startPausedAfterItsOwnershipCheck(t, readDaemonRunOwner(t).Token, "renew", replacementLeaseVariables())
+
+	signalDaemonRunToStop(t, stoppingRun)
+	var nextRun *daemonRunProcess
+	if waitDaemonRunEndedOrWaitingForAFileLock(t, stoppingRun) {
+		nextRun = startDaemonRunProcess(t, configPath, stateDir)
+		waitDaemonRunStartedProxy(t, nextRun)
+	}
+	pausedHook.resumeAndWaitEnded(t)
+	waitDaemonRunEnded(t, stoppingRun)
+	if nextRun == nil {
+		nextRun = startDaemonRunProcess(t, configPath, stateDir)
+		waitDaemonRunStartedProxy(t, nextRun)
+	}
+
+	assertUplinkLease(t, uplink, owningRunLeaseAddress, owningRunLeaseRoute)
+	assertAddressOnUplink(t, uplink, replacementLeaseAddress, false)
+	assertRouteOnUplink(t, uplink, replacementLeaseRoute, false)
+	readAppliedLeaseStateOfRun(t, readDaemonRunOwner(t).Token)
+	stopDaemonRunProcess(t, nextRun)
+}
+
+type pausedDHCPHook struct {
+	command           *exec.Cmd
+	done              chan struct{}
+	waitErr           error
+	stderr            *bytes.Buffer
+	configuration     []byte
+	configurationFIFO string
+	writer            *os.File
+}
+
+func (hook udhcpcHookInvocation) startPausedAfterItsOwnershipCheck(t *testing.T, token, action string, lease []string) *pausedDHCPHook {
+	t.Helper()
+	configuration, err := os.ReadFile(hook.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(t.TempDir(), "config.fifo")
+	if err := unix.Mkfifo(fifo, uint32(filemode.PrivateFile)); err != nil {
+		t.Fatal(err)
+	}
+	if fifo, err = filepath.EvalSymlinks(fifo); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), hook.hookPath, action)
+	command.Env = hook.environment(fifo, token, lease)
+	paused := &pausedDHCPHook{command: command, done: make(chan struct{}), stderr: new(bytes.Buffer), configuration: configuration, configurationFIFO: fifo}
+	command.Stderr = paused.stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		paused.waitErr = command.Wait()
+		close(paused.done)
+	}()
+	t.Cleanup(func() {
+		if paused.writer != nil {
+			_ = paused.writer.Close()
+		}
+		_ = command.Process.Kill()
+		<-paused.done
+	})
+	paused.serveAnEmptyConfigurationToTheTelemetryRead(t)
+	paused.writer = paused.openWriterWhenTheHookOpensTheConfiguration(t)
+
+	return paused
+}
+
+func (paused *pausedDHCPHook) serveAnEmptyConfigurationToTheTelemetryRead(t *testing.T) {
+	t.Helper()
+	writer := paused.openWriterWhenTheHookOpensTheConfiguration(t)
+	paused.waitUntilTheHookHoldsTheConfigurationOpen(t, true)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	paused.waitUntilTheHookHoldsTheConfigurationOpen(t, false)
+}
+
+func (paused *pausedDHCPHook) openWriterWhenTheHookOpensTheConfiguration(t *testing.T) *os.File {
+	t.Helper()
+	var writer *os.File
+	paused.waitUntil(t, "open the configuration", func() bool {
+		fd, err := unix.Open(paused.configurationFIFO, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENXIO) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer = os.NewFile(uintptr(fd), paused.configurationFIFO)
+
+		return true
+	})
+
+	return writer
+}
+
+func (paused *pausedDHCPHook) waitUntilTheHookHoldsTheConfigurationOpen(t *testing.T, held bool) {
+	t.Helper()
+	paused.waitUntil(t, fmt.Sprintf("hold the configuration open: %t", held), func() bool {
+		return processHoldsFileOpen(t, paused.command.Process.Pid, paused.configurationFIFO) == held
+	})
+}
+
+func (paused *pausedDHCPHook) waitUntil(t *testing.T, step string, reached func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(daemonProcessWaitTimeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-paused.done:
+			t.Fatalf("DHCP hook ended before it reached the step %q: %v\n%s", step, paused.waitErr, paused.stderr)
+		default:
+		}
+		if reached() {
+			return
+		}
+		time.Sleep(processStatePoll)
+	}
+	t.Fatalf("DHCP hook did not reach the step %q", step)
+}
+
+func (paused *pausedDHCPHook) resumeAndWaitEnded(t *testing.T) {
+	t.Helper()
+	_, writeErr := paused.writer.Write(paused.configuration)
+	closeErr := paused.writer.Close()
+	paused.writer = nil
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused.done:
+	case <-time.After(daemonProcessWaitTimeout):
+		t.Fatal("DHCP hook did not end after it read the configuration")
+	}
+	if paused.waitErr != nil {
+		t.Fatalf("DHCP hook: %v\n%s", paused.waitErr, paused.stderr)
+	}
+}
+
+func processHoldsFileOpen(t *testing.T, pid int, path string) bool {
+	t.Helper()
+	descriptors := filepath.Join("/proc", strconv.Itoa(pid), "fd")
+	entries, err := os.ReadDir(descriptors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if target, err := os.Readlink(filepath.Join(descriptors, entry.Name())); err == nil && target == path {
+			return true
+		}
+	}
+
+	return false
+}
+
+func waitDaemonRunEndedOrWaitingForAFileLock(t *testing.T, process *daemonRunProcess) bool {
+	t.Helper()
+	deadline := time.Now().Add(daemonProcessWaitTimeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-process.done:
+			return true
+		default:
+		}
+		if processWaitsForAFileLock(t, process.command.Process.Pid) {
+			return false
+		}
+		time.Sleep(processStatePoll)
+	}
+	t.Fatal("daemon neither ended nor waited for a file lock")
+
+	return false
+}
+
+func processWaitsForAFileLock(t *testing.T, pid int) bool {
+	t.Helper()
+	locks, err := os.ReadFile("/proc/locks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(locks)) {
+		fields := strings.Fields(line)
+		if len(fields) > procLocksPIDField && fields[1] == "->" && fields[2] == "FLOCK" && fields[procLocksPIDField] == strconv.Itoa(pid) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func replacementLeaseVariables() []string {
@@ -159,13 +361,17 @@ type udhcpcHookInvocation struct {
 	stateDir   string
 }
 
+func (hook udhcpcHookInvocation) environment(configPath, token string, lease []string) []string {
+	return append([]string{
+		"PATH=" + os.Getenv("PATH"), "UDM_IPTV_CONFIG=" + configPath, "UDM_IPTV_STATE_DIR=" + hook.stateDir,
+		service.OwnerEnvironment + "=" + token,
+	}, lease...)
+}
+
 func (hook udhcpcHookInvocation) deliver(t *testing.T, token, action string, lease []string) string {
 	t.Helper()
 	command := exec.CommandContext(t.Context(), hook.hookPath, action)
-	command.Env = append([]string{
-		"PATH=" + os.Getenv("PATH"), "UDM_IPTV_CONFIG=" + hook.configPath, "UDM_IPTV_STATE_DIR=" + hook.stateDir,
-		service.OwnerEnvironment + "=" + token,
-	}, lease...)
+	command.Env = hook.environment(hook.configPath, token, lease)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
@@ -302,9 +508,19 @@ func waitDaemonRunStartedProxy(t *testing.T, process *daemonRunProcess) {
 
 func stopDaemonRunProcess(t *testing.T, process *daemonRunProcess) {
 	t.Helper()
+	signalDaemonRunToStop(t, process)
+	waitDaemonRunEnded(t, process)
+}
+
+func signalDaemonRunToStop(t *testing.T, process *daemonRunProcess) {
+	t.Helper()
 	if err := process.command.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func waitDaemonRunEnded(t *testing.T, process *daemonRunProcess) {
+	t.Helper()
 	select {
 	case <-process.done:
 	case <-time.After(daemonProcessWaitTimeout):
