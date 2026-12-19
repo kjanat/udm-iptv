@@ -57,10 +57,10 @@ jobs:
           - name: patched
             implementation: patched
             firmware-image: ghcr.io/kjanat/unifi-os:udmpro-5.1.33@sha256:5d6138dd461c4d265380eb550f5e609b072268e50205007cdd050d09f1d38bf8
-          - name: udmpro-5.1.33
+          - name: udmpro-firmware
             implementation: firmware
             firmware-image: ghcr.io/kjanat/unifi-os:udmpro-5.1.33@sha256:5d6138dd461c4d265380eb550f5e609b072268e50205007cdd050d09f1d38bf8
-          - name: ucgmax-5.1.33
+          - name: ucgmax-firmware
             implementation: firmware
             firmware-image: ghcr.io/kjanat/unifi-os:ucgmax-5.1.33@sha256:8d2509449e6f040624725690f1b37d1468f6ac7f6c0af59ffaf58e61f24174fd
     env:

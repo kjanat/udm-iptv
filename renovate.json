@@ -1,11 +1,119 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "github>kjanat/kjanat//configs/renovate/nice"
+    "github>kjanat/kjanat//configs/renovate/nice",
+    "github>kjanat/kjanat//configs/renovate/automerge"
   ],
   "forkProcessing": "enabled",
   "baseBranchPatterns": [
     "$default",
     "go"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Tools that .tool-versions pins to a minor release",
+      "managerFilePatterns": [
+        "/^\\.tool-versions$/"
+      ],
+      "matchStrings": [
+        "(?<depName>goreleaser|golangci-lint|tombi)[ \\t]+(?<currentValue>\\d+\\.\\d+)(?:[ \\t]|\\r?\\n|$)"
+      ],
+      "packageNameTemplate": "{{#if (equals depName \"goreleaser\")}}goreleaser/goreleaser{{else if (equals depName \"golangci-lint\")}}golangci/golangci-lint{{else}}tombi-toml/tombi{{/if}}",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+)\\.\\d+$"
+    },
+    {
+      "customType": "regex",
+      "description": "GoReleaser schema in the release configuration",
+      "managerFilePatterns": [
+        "/^\\.goreleaser\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "goreleaser\\/goreleaser@v(?<currentValue>\\d+\\.\\d+\\.\\d+)\\/www\\/static\\/schema\\.json"
+      ],
+      "depNameTemplate": "goreleaser/goreleaser",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "UniFi OS firmware images of the multicast fixture",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/multicast\\.yml$/",
+        "/^tests\\/multicast\\/(?:Dockerfile|compose\\.yaml|README\\.md)$/"
+      ],
+      "matchStrings": [
+        "(?<depName>ghcr\\.io\\/kjanat\\/unifi-os):(?<currentValue>[a-z0-9]+-\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "regex:^(?<compatibility>[a-z0-9]+)-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The .tool-versions custom manager owns golangci-lint.",
+      "matchManagers": [
+        "asdf"
+      ],
+      "matchDepNames": [
+        "golangci-lint"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The custom manager owns the firmware image in the multicast Dockerfile.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/kjanat/unifi-os"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Move the go directive and .tool-versions to the same Go release.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "golang"
+      ],
+      "allowedVersions": "/^\\d+\\.\\d+\\.\\d+$/"
+    },
+    {
+      "description": "Update every Go version specifier in one pull request.",
+      "matchManagers": [
+        "asdf",
+        "gomod"
+      ],
+      "matchDepNames": [
+        "go",
+        "golang"
+      ],
+      "groupName": "Go",
+      "groupSlug": "go"
+    },
+    {
+      "description": "Update the GoReleaser tool and its configuration schema together.",
+      "matchPackageNames": [
+        "goreleaser/goreleaser"
+      ],
+      "groupName": "GoReleaser",
+      "groupSlug": "goreleaser"
+    },
+    {
+      "description": "Update every multicast fixture firmware image together.",
+      "matchPackageNames": [
+        "ghcr.io/kjanat/unifi-os"
+      ],
+      "groupName": "UniFi OS fixture images",
+      "groupSlug": "unifi-os-fixture"
+    }
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/vendor/**",
+    "**/testdata/**"
   ]
 }
