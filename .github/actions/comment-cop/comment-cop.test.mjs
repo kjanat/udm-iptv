@@ -575,6 +575,23 @@ test('a push comparison reads every page', async () => {
 	assert.match(requestedChanges(h)[0].body, /commit\/e{40}/);
 });
 
+test('a pull request opened by a bot passes without a scan', async () => {
+	const h = reviewHarness([], [], reviewFiles, [flaggedCommit]);
+	h.args.context.payload.pull_request.body = 'This PR contains the following updates, not a summary.';
+	Object.assign(h.args.context.payload.pull_request, { user: { login: 'renovate[bot]', type: 'Bot' } });
+	await run(h.args, h.sleep);
+	assert.equal(h.graphql.mock.callCount(), 0);
+	assert.equal(h.paginate.mock.callCount(), 0);
+	assert.equal(h.createReview.mock.callCount(), 0);
+	assert.equal(h.setFailed.mock.callCount(), 0);
+	assert.deepEqual(h.info.mock.calls[0].arguments, ['Comment Cop: skipped pull request #42 by renovate[bot].']);
+
+	const person = reviewHarness([], [], [], [flaggedCommit]);
+	Object.assign(person.args.context.payload.pull_request, { user: { login: 'someone', type: 'User' } });
+	await run(person.args, person.sleep);
+	assert.equal(requestedChanges(person).length, 1);
+});
+
 test('opening, reopening and a push without a usable before scan every commit', async () => {
 	for (
 		const event of [

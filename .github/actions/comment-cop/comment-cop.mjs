@@ -674,6 +674,10 @@ async function pushedCommits(github, pull, payload) {
 export default async function run({ github, context, core }, sleep = delay) {
 	const pullRequest = context.payload.pull_request;
 	if (pullRequest === undefined) throw new Error('pull_request payload is required');
+	if (pullRequest.user?.type === 'Bot') {
+		core.info(`Comment Cop: skipped pull request #${pullRequest.number} by ${pullRequest.user.login}.`);
+		return;
+	}
 
 	const owner = context.repo.owner;
 	const repo = context.repo.repo;
