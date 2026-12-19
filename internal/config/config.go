@@ -523,7 +523,8 @@ func validatePrefixLists(value Config) error {
 	return nil
 }
 
-var interfacePattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,15}$`)
+// The kernel's dev_valid_name rejects a colon, a slash and whitespace in an interface name.
+var interfacePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
 func validInterface(name string) bool {
 	return name != "." && name != ".." && interfacePattern.MatchString(name)

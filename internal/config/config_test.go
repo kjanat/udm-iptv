@@ -593,3 +593,15 @@ func TestLegacyRangesGatewayDestinationSelectsNATDestinationRoutes(t *testing.T)
 		}
 	}
 }
+
+func TestInterfaceNamesFollowTheKernelRules(t *testing.T) {
+	t.Parallel()
+	for name, valid := range map[string]bool{
+		"eth8": true, "eth8.35": true, "br-lan_1": true, "iptv": true,
+		"eth8:1": false, "../bad": false, "eth 8": false, "..": false, "averylonginterface": false,
+	} {
+		if got := ValidateInterfaceName(name) == nil; got != valid {
+			t.Errorf("ValidateInterfaceName(%q) valid = %v, want %v", name, got, valid)
+		}
+	}
+}
