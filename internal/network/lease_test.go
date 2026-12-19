@@ -527,6 +527,39 @@ func TestStaticRoutesAdoptUnmarkedRoutesOnTheirInterface(t *testing.T) {
 
 // Marked routes that are no longer configured, or sit on another interface
 // after the uplink changed, are removed; a stop removes them all.
+// The kernel accepts only a network address as a route destination, so a
+// configured prefix with host bits set routes its network. A destination
+// listed twice is added once.
+func TestStaticRoutesMaskAndDeduplicateTheConfiguredPrefixes(t *testing.T) {
+	t.Parallel()
+	value := config.Config{}
+	value.WAN.StaticRoutes = []string{"198.51.100.7/24", "203.0.113.9/32", "198.51.100.0/24", "203.0.113.9/32"}
+	routes, err := staticRoutes(value, 52)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(routes))
+	for _, route := range routes {
+		got = append(got, route.Dst.String())
+	}
+	if !reflect.DeepEqual(got, []string{"198.51.100.0/24", "203.0.113.9/32"}) {
+		t.Fatalf("static route destinations = %v", got)
+	}
+}
+
+func TestStaticRoutesInstallADuplicatedDestinationOnce(t *testing.T) {
+	t.Parallel()
+	value := config.Config{}
+	value.WAN.StaticRoutes = []string{"198.51.100.0/24", "198.51.100.0/24"}
+	fixture := &leaseFixture{}
+	if err := applyStaticRoutes(value, ownedLink(), false, fixture.ops()); err != nil {
+		t.Fatalf("duplicated static route: %v", err)
+	}
+	if len(fixture.routes) != 1 {
+		t.Fatalf("routes installed: %v", describeRoutes(fixture.routes))
+	}
+}
+
 func TestStaticRoutesRetireTheirOwnObsoleteRoutes(t *testing.T) {
 	t.Parallel()
 	value := config.Config{}

@@ -538,11 +538,17 @@ func removeStaticRoutes(link netlink.Link, ops leaseOperations) error {
 
 func staticRoutes(value config.Config, linkIndex int) ([]netlink.Route, error) {
 	routes := make([]netlink.Route, 0, len(value.WAN.StaticRoutes))
+	seen := make(map[netip.Prefix]bool, len(value.WAN.StaticRoutes))
 	for _, raw := range value.WAN.StaticRoutes {
 		prefix, err := netip.ParsePrefix(raw)
 		if err != nil {
 			return nil, fmt.Errorf("parse static route %s: %w", raw, err)
 		}
+		prefix = prefix.Masked()
+		if seen[prefix] {
+			continue
+		}
+		seen[prefix] = true
 		destination := &net.IPNet{IP: prefix.Addr().AsSlice(), Mask: net.CIDRMask(prefix.Bits(), ipv4HostBits)}
 		routes = append(routes, netlink.Route{LinkIndex: linkIndex, Dst: destination, Protocol: routeProtocolStatic})
 	}
