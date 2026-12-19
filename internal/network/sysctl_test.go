@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kjanat/udm-iptv/internal/atomicfile"
@@ -204,6 +205,16 @@ func TestUnreadableKnobStopsTheRunBeforeTheBaselineIsWritten(t *testing.T) {
 	}
 }
 
+func replaceKnobWithADirectory(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFailedRestoreLeavesTheBaselineForTheNextRun(t *testing.T) {
 	directory := t.TempDir()
 	forwarding := filepath.Join(directory, "forwarding")
@@ -213,9 +224,7 @@ func TestFailedRestoreLeavesTheBaselineForTheNextRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	if err := os.Remove(forwarding); err != nil {
-		t.Fatal(err)
-	}
+	replaceKnobWithADirectory(t, forwarding)
 	if err := restore(); err == nil {
 		t.Fatal("a restore that writes no knob must fail")
 	}
@@ -225,6 +234,78 @@ func TestFailedRestoreLeavesTheBaselineForTheNextRun(t *testing.T) {
 	}
 	if baseline[forwarding] != "0" {
 		t.Errorf("baseline after a failed restore = %v, want %s at 0", baseline, forwarding)
+	}
+}
+
+func TestRestoreTreatsTheKnobOfARemovedInterfaceAsRestored(t *testing.T) {
+	directory := t.TempDir()
+	forwarding := filepath.Join(directory, "forwarding")
+	removedInterfaceForwarding := filepath.Join(directory, "removed-interface-forwarding")
+	seedKnob(t, forwarding, "0")
+	seedKnob(t, removedInterfaceForwarding, "0")
+	baselinePath := filepath.Join(directory, "ipv6-sysctl-baseline.json")
+	restore, err := enableKnobsWithPersistedBaseline(map[string]string{forwarding: "1", removedInterfaceForwarding: "1"}, baselinePath)
+	if err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if err := os.Remove(removedInterfaceForwarding); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(); err != nil {
+		t.Fatalf("restore with the knob of a removed interface: %v", err)
+	}
+	assertKnob(t, forwarding, "0")
+	if _, err := os.Stat(baselinePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("baseline file after a successful restore: %v", err)
+	}
+}
+
+func TestFailedRestoreDropsTheKnobOfARemovedInterfaceFromTheBaseline(t *testing.T) {
+	directory := t.TempDir()
+	forwarding := filepath.Join(directory, "forwarding")
+	removedInterfaceForwarding := filepath.Join(directory, "removed-interface-forwarding")
+	seedKnob(t, forwarding, "0")
+	seedKnob(t, removedInterfaceForwarding, "0")
+	baselinePath := filepath.Join(directory, "ipv6-sysctl-baseline.json")
+	restore, err := enableKnobsWithPersistedBaseline(map[string]string{forwarding: "1", removedInterfaceForwarding: "1"}, baselinePath)
+	if err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	replaceKnobWithADirectory(t, forwarding)
+	if err := os.Remove(removedInterfaceForwarding); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(); err == nil {
+		t.Fatal("a restore that writes no knob must fail")
+	}
+	baseline, err := loadSysctlBaseline(baselinePath)
+	if err != nil {
+		t.Fatalf("baseline file after a failed restore: %v", err)
+	}
+	if len(baseline) != 1 || baseline[forwarding] != "0" {
+		t.Errorf("baseline after a failed restore = %v, want only %s at 0", baseline, forwarding)
+	}
+}
+
+func TestBaselineSaveFailureAfterAFailedRestoreJoinsBothErrors(t *testing.T) {
+	directory := t.TempDir()
+	forwarding := filepath.Join(directory, "forwarding")
+	seedKnob(t, forwarding, "0")
+	baselinePath := filepath.Join(directory, "ipv6-sysctl-baseline.json")
+	restore, err := enableKnobsWithPersistedBaseline(map[string]string{forwarding: "1"}, baselinePath)
+	if err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	replaceKnobWithADirectory(t, forwarding)
+	if err := os.Remove(baselinePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(baselinePath, "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = restore()
+	if err == nil || !strings.Contains(err.Error(), "write the IPv6 sysctl baseline file") || !strings.Contains(err.Error(), forwarding) {
+		t.Fatalf("restore with an unwritable knob and baseline file: %v", err)
 	}
 }
 

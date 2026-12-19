@@ -96,10 +96,15 @@ func saveSysctlBaseline(sysctlBaselinePath string, baseline map[string]string) e
 func restoreSysctlBaseline(sysctlBaselinePath string, baseline map[string]string) error {
 	var joined error
 	for path, was := range baseline {
-		joined = errors.Join(joined, writeSysctl(path, was))
+		err := writeSysctl(path, was)
+		if errors.Is(err, os.ErrNotExist) {
+			delete(baseline, path)
+			continue
+		}
+		joined = errors.Join(joined, err)
 	}
 	if joined != nil {
-		return joined
+		return errors.Join(joined, saveSysctlBaseline(sysctlBaselinePath, baseline))
 	}
 	if err := os.Remove(sysctlBaselinePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove the IPv6 sysctl baseline file: %w", err)
