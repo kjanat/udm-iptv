@@ -442,20 +442,54 @@ func EgressAddress() (netip.Addr, error) {
 	return address.Unmap(), nil
 }
 
-// ApplyStatic sets the configured static address and static routes on link.
-// On an owned link it also retires any IPv4 address a previous configuration
-// left behind.
-func ApplyStatic(value config.Config, addressing config.Addressing, link netlink.Link, adopt bool) error {
+// StaticOwnership records the configured routes and the static address this
+// program added to the uplink. A stop removes them and leaves every other
+// route and address in place.
+type StaticOwnership struct {
+	Routes    []netlink.Route `json:"routes,omitempty"`
+	Addresses []netlink.Addr  `json:"addresses,omitempty"`
+}
+
+// ApplyStatic sets the configured static address and static routes on link
+// and records in owned the ones it added. On an owned link it also retires
+// any IPv4 address a previous configuration left behind, and on a borrowed
+// link the recorded address a previous configuration added.
+func ApplyStatic(value config.Config, addressing config.Addressing, link netlink.Link, adopt bool, ownership *StaticOwnership) error {
+	return applyStatic(value, addressing, link, adopt, ownership, systemOperations())
+}
+
+func applyStatic(value config.Config, addressing config.Addressing, link netlink.Link, adopt bool, ownership *StaticOwnership, ops leaseOperations) error {
 	if prefix := addressing.Static(); prefix.IsValid() {
-		address := staticAddress(prefix)
-		if err := netlink.AddrReplace(link, address); err != nil {
-			return fmt.Errorf("apply static address %s: %w", prefix, err)
-		}
-		if _, err := removeOtherAddresses(link, address, Lease{}, systemOperations()); err != nil {
-			return fmt.Errorf("retire the previous static address: %w", err)
+		if err := applyStaticAddress(link, staticAddress(prefix), ownership, ops); err != nil {
+			return err
 		}
 	}
-	return ApplyStaticRoutes(value, link, adopt)
+
+	return applyStaticRoutes(value, link, adopt, ownership, ops)
+}
+
+// applyStaticAddress records the address as added unless another owner had
+// put it on the link before.
+func applyStaticAddress(link netlink.Link, address *netlink.Addr, ownership *StaticOwnership, ops leaseOperations) error {
+	present, err := ops.addresses(link, netlink.FAMILY_V4)
+	if err != nil {
+		return fmt.Errorf("read assigned addresses: %w", err)
+	}
+	matches := func(existing netlink.Addr) bool { return sameAddress(existing, *address) }
+	recorded := slices.ContainsFunc(ownership.Addresses, matches)
+	foreign := slices.ContainsFunc(present, matches) && !recorded
+	if err := ops.replaceAddress(link, address); err != nil {
+		return fmt.Errorf("apply static address %s: %w", address.IPNet, err)
+	}
+	if !foreign && !recorded {
+		ownership.Addresses = append(ownership.Addresses, *address)
+	}
+	if _, err := removeOtherAddresses(link, address, Lease{ManagedAddresses: ownership.Addresses}, ops); err != nil {
+		return fmt.Errorf("retire the previous static address: %w", err)
+	}
+	ownership.Addresses = slices.DeleteFunc(ownership.Addresses, func(existing netlink.Addr) bool { return !matches(existing) })
+
+	return nil
 }
 
 func staticAddress(prefix netip.Prefix) *netlink.Addr {
@@ -471,30 +505,32 @@ const routeProtocolStatic = 200
 // its configured routes carry routeProtocolStatic.
 const StaticRoutesOwnedFile = "static-routes.owned"
 
-// ApplyStaticRoutes installs the configured unicast routes on link and
-// retires the ones this program installed that are no longer configured.
-// With adopt set, an unmarked on-link route to a configured destination on
-// link is taken over.
-func ApplyStaticRoutes(value config.Config, link netlink.Link, adopt bool) error {
-	return applyStaticRoutes(value, link, adopt, systemOperations())
+// ApplyStaticRoutes installs the configured unicast routes on link, retires
+// the recorded ones that are no longer configured, and records the result in
+// owned. With adopt set, an unmarked on-link route to a configured
+// destination on link is taken over.
+func ApplyStaticRoutes(value config.Config, link netlink.Link, adopt bool, ownership *StaticOwnership) error {
+	return applyStaticRoutes(value, link, adopt, ownership, systemOperations())
 }
 
-// RemoveStaticRoutes deletes every route this program installed from the configuration.
-func RemoveStaticRoutes(link netlink.Link) error {
-	return removeStaticRoutes(link, systemOperations())
+// RemoveStatic deletes the routes and, on a borrowed link, the address that
+// ownership records.
+func RemoveStatic(link netlink.Link, ownership *StaticOwnership) error {
+	return removeStatic(link, ownership, systemOperations())
 }
 
 var errForeignStaticRoute = errors.New("configured route collides with a route this program did not install; remove that route or drop the destination from the configuration")
 
-func applyStaticRoutes(value config.Config, link netlink.Link, adopt bool, ops leaseOperations) error {
+func applyStaticRoutes(value config.Config, link netlink.Link, adopt bool, ownership *StaticOwnership, ops leaseOperations) error {
 	desired, err := staticRoutes(value, link.Attrs().Index)
 	if err != nil {
 		return err
 	}
-	current, err := pruneStaticRoutes(desired, ops)
+	current, err := pruneStaticRoutes(desired, ownership, ops)
 	if err != nil {
 		return err
 	}
+	ownership.Routes = slices.Clone(desired)
 	for _, route := range desired {
 		if err := installStaticRoute(current, route, adopt, ops); err != nil {
 			return err
@@ -527,11 +563,16 @@ func installStaticRoute(current []netlink.Route, route netlink.Route, adopt bool
 	return nil
 }
 
-func removeStaticRoutes(link netlink.Link, ops leaseOperations) error {
-	_, err := pruneStaticRoutes(nil, ops)
-	if err != nil {
+func removeStatic(link netlink.Link, ownership *StaticOwnership, ops leaseOperations) error {
+	if _, err := pruneStaticRoutes(nil, ownership, ops); err != nil {
 		return fmt.Errorf("remove the static routes of %s: %w", link.Attrs().Name, err)
 	}
+	if !owned(link) {
+		if _, err := removePreviousAddress(link, nil, Lease{ManagedAddresses: ownership.Addresses}, ops); err != nil {
+			return fmt.Errorf("remove the static address of %s: %w", link.Attrs().Name, err)
+		}
+	}
+	ownership.Addresses = nil
 
 	return nil
 }
@@ -556,25 +597,41 @@ func staticRoutes(value config.Config, linkIndex int) ([]netlink.Route, error) {
 	return routes, nil
 }
 
-// pruneStaticRoutes deletes the routes carrying this program's protocol that
-// are not in desired, on any interface, and returns the routes left.
-func pruneStaticRoutes(desired []netlink.Route, ops leaseOperations) ([]netlink.Route, error) {
+// pruneStaticRoutes deletes the recorded routes that are not in desired, on
+// any interface, and returns the routes left. After a failed delete,
+// ownership still records the routes pruning has not deleted.
+func pruneStaticRoutes(desired []netlink.Route, ownership *StaticOwnership, ops leaseOperations) ([]netlink.Route, error) {
 	current, err := ops.routes(netlink.FAMILY_V4, &netlink.Route{Table: unix.RT_TABLE_MAIN}, netlink.RT_FILTER_TABLE)
 	if err != nil {
 		return nil, fmt.Errorf("read the routing table: %w", err)
 	}
+	recorded := slices.Clone(ownership.Routes)
 	kept := current[:0:0]
 	for _, existing := range current {
-		if int(existing.Protocol) != routeProtocolStatic || slices.ContainsFunc(desired, func(route netlink.Route) bool { return leaseRouteKey(route) == leaseRouteKey(existing) }) {
+		if !recordedStaticRoute(existing, recorded) || containsRouteKey(desired, existing) {
 			kept = append(kept, existing)
 			continue
 		}
 		if err := ops.deleteRoute(&existing); err != nil {
 			return nil, fmt.Errorf("remove static route %s: %w", existing.Dst, err)
 		}
+		ownership.Routes = slices.DeleteFunc(ownership.Routes, func(route netlink.Route) bool { return sameRouteKey(route, existing) })
 	}
+	ownership.Routes = nil
 
 	return kept, nil
+}
+
+func recordedStaticRoute(route netlink.Route, recorded []netlink.Route) bool {
+	return int(route.Protocol) == routeProtocolStatic && containsRouteKey(recorded, route)
+}
+
+func containsRouteKey(routes []netlink.Route, route netlink.Route) bool {
+	return slices.ContainsFunc(routes, func(known netlink.Route) bool { return sameRouteKey(known, route) })
+}
+
+func sameRouteKey(left, right netlink.Route) bool {
+	return leaseRouteKey(left) == leaseRouteKey(right)
 }
 
 type routeState int

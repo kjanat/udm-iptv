@@ -86,7 +86,7 @@ func (application *Daemon) Run(parent context.Context) (result error) {
 	ctx, stop := signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	application.watchSpace(ctx)
-	link, owner, releaseNetwork, err := claimNetwork(value)
+	claimed, releaseNetwork, err := claimNetwork(value)
 	if err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func (application *Daemon) Run(parent context.Context) (result error) {
 	}()
 	var dhcp *managedProcess
 	defer func() { result = errors.Join(result, dhcp.stop()) }()
-	dhcp, networkFailure, err := application.startConnection(ctx, value, addressing, link, owner.Token)
+	dhcp, networkFailure, err := application.startConnection(ctx, value, addressing, claimed)
 	if err != nil {
 		return err
 	}
@@ -153,30 +153,44 @@ func startupConfiguration(ctx context.Context, path string) (config.Config, conf
 	return value, addressing, nil
 }
 
+// claimedNetwork is the IPTV interface a run holds, with the run's owner
+// record and the record of the static routes and address it added.
+type claimedNetwork struct {
+	link   netlink.Link
+	owner  Owner
+	static *staticRecord
+}
+
 // claimNetwork takes the daemon lock, prepares the IPTV interface and records
-// this run as its owner. The returned function undoes all three, releasing
-// the lock last.
-func claimNetwork(value config.Config) (netlink.Link, Owner, func() error, error) {
+// this run as its owner. The returned function removes the recorded static
+// routes and address, the interface and the owner record, and releases the
+// lock last.
+func claimNetwork(value config.Config) (claimedNetwork, func() error, error) {
 	release, err := lockDaemon(runtimeDir)
 	if err != nil {
-		return nil, Owner{}, nil, fmt.Errorf("claim the IPTV network: %w", err)
+		return claimedNetwork{}, nil, fmt.Errorf("claim the IPTV network: %w", err)
+	}
+	static, err := loadStaticRecord(runtimeDir)
+	if err != nil {
+		return claimedNetwork{}, nil, errors.Join(err, release())
 	}
 	link, err := network.EnsureLink(value)
 	if err != nil {
-		return nil, Owner{}, nil, errors.Join(fmt.Errorf("prepare the IPTV interface: %w", err), release())
+		return claimedNetwork{}, nil, errors.Join(fmt.Errorf("prepare the IPTV interface: %w", err), release())
 	}
 	owner, err := newOwner(network.Target(value), link)
 	if err == nil {
 		err = writeOwner(runtimeDir, owner)
 	}
 	if err != nil {
-		return nil, Owner{}, nil, errors.Join(err, network.RemoveLink(value, link), release())
+		return claimedNetwork{}, nil, errors.Join(err, network.RemoveLink(value, link), release())
 	}
 
-	return link, owner, func() error {
+	return claimedNetwork{link: link, owner: owner, static: static}, func() error {
 		removeIgnoringError(filepath.Join(runtimeDir, ownerFile))
+		removeStatic := static.release(func(ownership *network.StaticOwnership) error { return network.RemoveStatic(link, ownership) })
 
-		return errors.Join(network.RemoveStaticRoutes(link), network.RemoveLink(value, link), release())
+		return errors.Join(removeStatic, network.RemoveLink(value, link), release())
 	}, nil
 }
 
@@ -426,21 +440,23 @@ func proxyArguments(value config.Config) []string {
 
 // startConnection brings up either the DHCP client or the static IPTV
 // address, returning the channel that reports the mode's later failures.
-func (application *Daemon) startConnection(ctx context.Context, value config.Config, addressing config.Addressing, link netlink.Link, owner string) (*managedProcess, <-chan error, error) {
+func (application *Daemon) startConnection(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (*managedProcess, <-chan error, error) {
 	if addressing.DHCP() {
-		return application.startDHCPConnection(ctx, value, link, owner)
+		return application.startDHCPConnection(ctx, value, claimed)
 	}
 	var staticFailure <-chan error
 	if addressing.Static().IsValid() {
 		var err error
-		staticFailure, err = startStaticReconciler(ctx, value, addressing, link)
+		staticFailure, err = startStaticReconciler(ctx, value, addressing, claimed)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 
 	adopt, ownRoutes := application.staticRouteAdoption()
-	if err := network.ApplyStatic(value, addressing, link, adopt); err != nil {
+	if err := claimed.static.change(func(ownership *network.StaticOwnership) error {
+		return network.ApplyStatic(value, addressing, claimed.link, adopt, ownership)
+	}); err != nil {
 		return nil, staticFailure, fmt.Errorf("apply the static IPTV network: %w", err)
 	}
 	if err := ownRoutes(); err != nil {
@@ -450,23 +466,25 @@ func (application *Daemon) startConnection(ctx context.Context, value config.Con
 	return nil, staticFailure, nil
 }
 
-func (application *Daemon) startDHCPConnection(ctx context.Context, value config.Config, link netlink.Link, owner string) (*managedProcess, <-chan error, error) {
+func (application *Daemon) startDHCPConnection(ctx context.Context, value config.Config, claimed claimedNetwork) (*managedProcess, <-chan error, error) {
 	_, _ = sdnotify.SdNotify(false, "STATUS=Waiting for the IPTV DHCP lease")
-	if err := network.ResetLease(link); err != nil {
+	if err := network.ResetLease(claimed.link); err != nil {
 		return nil, nil, fmt.Errorf("reset previous DHCP lease: %w", err)
 	}
 	adopt, ownRoutes := application.staticRouteAdoption()
-	if err := network.ApplyStaticRoutes(value, link, adopt); err != nil {
+	if err := claimed.static.change(func(ownership *network.StaticOwnership) error {
+		return network.ApplyStaticRoutes(value, claimed.link, adopt, ownership)
+	}); err != nil {
 		return nil, nil, fmt.Errorf("apply the configured IPTV routes: %w", err)
 	}
 	if err := ownRoutes(); err != nil {
 		return nil, nil, err
 	}
-	dhcp, err := application.startDHCP(ctx, value, owner)
+	dhcp, err := application.startDHCP(ctx, value, claimed.owner.Token)
 	if err != nil {
 		return dhcp, nil, err
 	}
-	lost, err := watchLeaseAddress(ctx, link)
+	lost, err := watchLeaseAddress(ctx, claimed.link)
 	if err != nil {
 		return dhcp, nil, fmt.Errorf("watch the IPTV DHCP address: %w", err)
 	}
@@ -491,7 +509,7 @@ func (application *Daemon) staticRouteAdoption() (bool, func() error) {
 	}
 }
 
-func startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, link netlink.Link) (<-chan error, error) {
+func startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
 	failures := make(chan error, 1)
 	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
 	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
@@ -499,7 +517,7 @@ func startStaticReconciler(ctx context.Context, value config.Config, addressing 
 	if err != nil {
 		return nil, fmt.Errorf("subscribe to address changes: %w", err)
 	}
-	go restoreStaticAddress(ctx, value, addressing, link, updates, failures)
+	go restoreStaticNetwork(ctx, value, addressing, claimed, updates, failures)
 
 	return failures, nil
 }
@@ -512,7 +530,9 @@ func reportFailure(failures chan<- error, cause error) {
 	}
 }
 
-func restoreStaticAddress(ctx context.Context, value config.Config, addressing config.Addressing, link netlink.Link, updates <-chan netlink.AddrUpdate, failures chan<- error) {
+// restoreStaticNetwork applies the static address and routes again after the
+// static address is deleted.
+func restoreStaticNetwork(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork, updates <-chan netlink.AddrUpdate, failures chan<- error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -525,10 +545,15 @@ func restoreStaticAddress(ctx context.Context, value config.Config, addressing c
 
 				return
 			}
-			if !staticAddressDeleted(addressing.Static(), link.Attrs().Index, update) {
+			apply := staticReapplication(value, addressing, claimed.link, update)
+			if apply == nil {
 				continue
 			}
-			if err := network.ApplyStatic(value, addressing, link, false); err != nil {
+			err := claimed.static.change(apply)
+			if errors.Is(err, errStaticRecordReleased) {
+				return
+			}
+			if err != nil {
 				reportFailure(failures, err)
 
 				return
@@ -547,6 +572,19 @@ func staticAddressDeleted(prefix netip.Prefix, linkIndex int, update netlink.Add
 	bits, size := update.LinkAddress.Mask.Size()
 
 	return size == 32 && bits == prefix.Bits()
+}
+
+// staticReapplication returns the change an address update calls for, or nil.
+func staticReapplication(value config.Config, addressing config.Addressing, link netlink.Link, update netlink.AddrUpdate) func(*network.StaticOwnership) error {
+	index := link.Attrs().Index
+	switch {
+	case staticAddressDeleted(addressing.Static(), index, update):
+		return func(ownership *network.StaticOwnership) error {
+			return network.ApplyStatic(value, addressing, link, false, ownership)
+		}
+	default:
+		return nil
+	}
 }
 
 func unexpectedProcessExit(name string, err error) error {

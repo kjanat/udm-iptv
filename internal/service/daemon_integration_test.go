@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,6 +84,160 @@ func TestSecondDaemonCannotTakeTheIPTVNetwork(t *testing.T) {
 	third := startDaemon(t, configPath, stateDir)
 	assertOwnedBy(t, third, waitAcquiring(t, third, target))
 	stopDaemon(t, third)
+}
+
+// A static run on an untagged uplink removes its address and routes on stop
+// and leaves another owner's route with the same protocol number alone.
+func TestStaticRunReleasesOnlyWhatItAdded(t *testing.T) {
+	enterPrivateRuntime(t)
+	uplink := addUpLink(t, "wan-test")
+	administrator := addUpLink(t, "admin-test")
+	foreign := onLinkRoute(t, administrator, "198.18.0.0/15")
+	foreign.Protocol = netlink.RouteProtocol(200)
+	if err := netlink.RouteAdd(&foreign); err != nil {
+		t.Fatal(err)
+	}
+	configPath, stateDir := staticDaemonFixture(t, "10.20.30.2/24")
+
+	process := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, process)
+	assertAddress(t, uplink, "10.20.30.2/24", true)
+	assertRoute(t, uplink, "198.51.100.0/24", true)
+	assertRoute(t, administrator, "198.18.0.0/15", true)
+	if _, err := os.Stat(filepath.Join(runtimeDir, staticRecordFile)); err != nil {
+		t.Fatalf("static network record: %v", err)
+	}
+
+	stopStaticDaemon(t, process)
+	assertAddress(t, uplink, "10.20.30.2/24", false)
+	assertRoute(t, uplink, "198.51.100.0/24", false)
+	assertRoute(t, administrator, "198.18.0.0/15", true)
+	if _, err := os.Stat(filepath.Join(runtimeDir, staticRecordFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("static network record after stop: %v", err)
+	}
+}
+
+// addUpLink adds a veth pair and brings both ends up, so name has a carrier.
+func addUpLink(t *testing.T, name string) netlink.Link {
+	t.Helper()
+	peer := name + "-peer"
+	if err := netlink.LinkAdd(&netlink.Veth{Name: name, PeerName: peer}); err != nil {
+		t.Fatal(err)
+	}
+	var link netlink.Link
+	for _, end := range []string{peer, name} {
+		found, err := netlink.LinkByName(end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.LinkSetUp(found); err != nil {
+			t.Fatal(err)
+		}
+		link = found
+	}
+
+	return link
+}
+
+func onLinkRoute(t *testing.T, link netlink.Link, destination string) netlink.Route {
+	t.Helper()
+	_, prefix, err := net.ParseCIDR(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return netlink.Route{LinkIndex: link.Attrs().Index, Dst: prefix, Scope: netlink.SCOPE_LINK}
+}
+
+// staticDaemonFixture configures an untagged uplink on wan-test with the
+// given static address and one configured route.
+func staticDaemonFixture(t *testing.T, address string) (string, string) {
+	t.Helper()
+	configPath, stateDir, _ := daemonFixture(t)
+	for name, script := range map[string]string{
+		config.ProxyImproxy:   "#!/bin/sh\nexec sleep 60\n",
+		config.ProxyIgmpproxy: "#!/bin/sh\nexec sleep 60\n",
+		"iptables":            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'iptables v1.8.10 (legacy)'\nexit 0\n",
+	} {
+		if err := atomicfile.Write(filepath.Join(stateDir, "stand-ins", name), []byte(script), filemode.PrivateExecutable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	value, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value.WAN.VLAN, value.WAN.DHCP, value.WAN.DHCPOptions = 0, false, nil
+	value.WAN.StaticAddress = address
+	value.WAN.StaticRoutes = []string{"198.51.100.0/24"}
+	if err := config.Save(configPath, value); err != nil {
+		t.Fatal(err)
+	}
+
+	return configPath, stateDir
+}
+
+func waitProxyStarted(t *testing.T, process *daemonProcess) {
+	t.Helper()
+	deadline := time.Now().Add(daemonWait)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(runtimeStatePath); err == nil {
+			return
+		}
+		select {
+		case <-process.done:
+			t.Fatalf("daemon ended before starting the proxy: %s (%v)\n%s", process.result, process.waitErr, process.stderr)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	t.Fatalf("daemon did not start the proxy\n%s", process.stderr)
+}
+
+func stopStaticDaemon(t *testing.T, process *daemonProcess) {
+	t.Helper()
+	if err := process.command.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if result := waitReturned(t, process); result != "<nil>" {
+		t.Fatalf("stopped daemon returned %q\n%s", result, process.stderr)
+	}
+}
+
+func assertAddress(t *testing.T, link netlink.Link, value string, want bool) {
+	t.Helper()
+	addresses, err := netlink.AddrList(link, netlink.FAMILY_V4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, address := range addresses {
+		found = found || address.IPNet.String() == value
+	}
+	if found != want {
+		t.Fatalf("%s on %s: %t, want %t (%v)", value, link.Attrs().Name, found, want, addresses)
+	}
+}
+
+func hasRoute(t *testing.T, link netlink.Link, destination string) bool {
+	t.Helper()
+	routes, err := netlink.RouteList(link, netlink.FAMILY_V4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range routes {
+		if route.Dst != nil && route.Dst.String() == destination {
+			return true
+		}
+	}
+
+	return false
+}
+
+func assertRoute(t *testing.T, link netlink.Link, destination string, want bool) {
+	t.Helper()
+	if found := hasRoute(t, link, destination); found != want {
+		t.Fatalf("route %s on %s: %t, want %t", destination, link.Attrs().Name, found, want)
+	}
 }
 
 func assertOwnedBy(t *testing.T, process *daemonProcess, created netlink.Link) Owner {

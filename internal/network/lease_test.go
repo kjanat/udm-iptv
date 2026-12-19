@@ -450,7 +450,7 @@ func TestStaticRoutesLeaveForeignRoutesAlone(t *testing.T) {
 	}
 	foreign.Protocol = unix.RTPROT_STATIC
 	fixture := &leaseFixture{routes: []netlink.Route{foreign}}
-	if err := applyStaticRoutes(value, ownedLink(), true, fixture.ops()); !errors.Is(err, errForeignStaticRoute) {
+	if err := applyStaticRoutes(value, ownedLink(), true, &StaticOwnership{}, fixture.ops()); !errors.Is(err, errForeignStaticRoute) {
 		t.Fatalf("foreign route replaced: %v", err)
 	}
 	if len(fixture.changes) != 0 || !reflect.DeepEqual(fixture.routes, []netlink.Route{foreign}) {
@@ -467,7 +467,7 @@ func TestStaticRoutesAddOnceAndKeepTheirOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := &leaseFixture{routes: []netlink.Route{other}}
-	if err := applyStaticRoutes(value, ownedLink(), true, fixture.ops()); err != nil {
+	if err := applyStaticRoutes(value, ownedLink(), true, &StaticOwnership{}, fixture.ops()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(fixture.changes, []string{"replace-route", "replace-route"}) || len(fixture.routes) != 3 {
@@ -475,7 +475,7 @@ func TestStaticRoutesAddOnceAndKeepTheirOwn(t *testing.T) {
 	}
 	assertMarkedStaticRoutes(t, fixture.routes[1:])
 	fixture.changes = nil
-	if err := applyStaticRoutes(value, ownedLink(), true, fixture.ops()); err != nil {
+	if err := applyStaticRoutes(value, ownedLink(), true, &StaticOwnership{}, fixture.ops()); err != nil {
 		t.Fatal(err)
 	}
 	if len(fixture.changes) != 0 || len(fixture.routes) != 3 {
@@ -508,13 +508,13 @@ func TestStaticRoutesAdoptUnmarkedRoutesOnTheirInterface(t *testing.T) {
 			}
 			legacy.Protocol = protocol
 			fixture := &leaseFixture{routes: []netlink.Route{legacy}}
-			if err := applyStaticRoutes(value, ownedLink(), false, fixture.ops()); !errors.Is(err, errForeignStaticRoute) {
+			if err := applyStaticRoutes(value, ownedLink(), false, &StaticOwnership{}, fixture.ops()); !errors.Is(err, errForeignStaticRoute) {
 				t.Fatalf("unmarked route adopted after the adoption window: %v", err)
 			}
 			if len(fixture.changes) != 0 {
 				t.Fatalf("refused adoption changed routes: %v", fixture.changes)
 			}
-			if err := applyStaticRoutes(value, ownedLink(), true, fixture.ops()); err != nil {
+			if err := applyStaticRoutes(value, ownedLink(), true, &StaticOwnership{}, fixture.ops()); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(fixture.changes, []string{"delete-route", "replace-route"}) || len(fixture.routes) != 1 {
@@ -552,7 +552,7 @@ func TestStaticRoutesInstallADuplicatedDestinationOnce(t *testing.T) {
 	value := config.Config{}
 	value.WAN.StaticRoutes = []string{"198.51.100.0/24", "198.51.100.0/24"}
 	fixture := &leaseFixture{}
-	if err := applyStaticRoutes(value, ownedLink(), false, fixture.ops()); err != nil {
+	if err := applyStaticRoutes(value, ownedLink(), false, &StaticOwnership{}, fixture.ops()); err != nil {
 		t.Fatalf("duplicated static route: %v", err)
 	}
 	if len(fixture.routes) != 1 {
@@ -578,18 +578,130 @@ func TestStaticRoutesRetireTheirOwnObsoleteRoutes(t *testing.T) {
 	}
 	moved.Protocol, dropped.Protocol = routeProtocolStatic, routeProtocolStatic
 	fixture := &leaseFixture{routes: []netlink.Route{moved, dropped, foreign}}
-	if err := applyStaticRoutes(value, ownedLink(), true, fixture.ops()); err != nil {
+	ownership := &StaticOwnership{Routes: []netlink.Route{moved, dropped}}
+	if err := applyStaticRoutes(value, ownedLink(), true, ownership, fixture.ops()); err != nil {
 		t.Fatal(err)
 	}
 	if got := describeRoutes(fixture.routes); !slices.Equal(got, []string{"198.51.100.0/24 via 192.0.2.254 metric 0", "213.75.112.0/21 on-link metric 0"}) {
 		t.Fatalf("after reconfiguration: %v", got)
 	}
 	assertMarkedStaticRoutes(t, fixture.routes[1:])
-	if err := removeStaticRoutes(ownedLink(), fixture.ops()); err != nil {
+	if err := removeStatic(ownedLink(), ownership, fixture.ops()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(fixture.routes, []netlink.Route{foreign}) {
 		t.Fatalf("after stop: %v", describeRoutes(fixture.routes))
+	}
+	if len(ownership.Routes) != 0 {
+		t.Fatalf("stop kept recorded routes: %v", describeRoutes(ownership.Routes))
+	}
+}
+
+// Another owner can mark its routes with the same protocol number. Only the
+// routes this program recorded are retired, on start and on stop.
+func TestStaticRoutesLeaveUnrecordedMarkedRoutesAlone(t *testing.T) {
+	t.Parallel()
+	value := config.Config{}
+	value.WAN.StaticRoutes = []string{"213.75.112.0/21"}
+	administrator, err := dhcpRoute(7, "198.18.0.0/15", "0.0.0.0", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	administrator.Protocol = routeProtocolStatic
+	fixture := &leaseFixture{routes: []netlink.Route{administrator}}
+	ownership := &StaticOwnership{}
+	if err := applyStaticRoutes(value, ownedLink(), false, ownership, fixture.ops()); err != nil {
+		t.Fatal(err)
+	}
+	if got := describeRoutes(fixture.routes); !slices.Equal(got, []string{"198.18.0.0/15 on-link metric 0", "213.75.112.0/21 on-link metric 0"}) {
+		t.Fatalf("after start: %v", got)
+	}
+	if got := describeRoutes(ownership.Routes); !slices.Equal(got, []string{"213.75.112.0/21 on-link metric 0"}) {
+		t.Fatalf("recorded routes: %v", got)
+	}
+	if err := removeStatic(ownedLink(), ownership, fixture.ops()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fixture.routes, []netlink.Route{administrator}) {
+		t.Fatalf("after stop: %v", describeRoutes(fixture.routes))
+	}
+}
+
+func staticAddressing(t *testing.T, address string) (config.Config, config.Addressing) {
+	t.Helper()
+	value := config.Config{WAN: config.WAN{StaticAddress: address}}
+	addressing, err := value.WAN.Addressing()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return value, addressing
+}
+
+// A static address on an interface the firmware owns, such as BT's untagged
+// uplink, is removed on stop.
+func TestStaticAddressOnABorrowedLinkLeavesWithTheRun(t *testing.T) {
+	t.Parallel()
+	value, addressing := staticAddressing(t, "10.20.30.2/24")
+	fixture, ops := borrowedFixture()
+	ownership := &StaticOwnership{}
+	if err := applyStatic(value, addressing, borrowedLink(), false, ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.addresses) != 2 || len(ownership.Addresses) != 1 {
+		t.Fatalf("after start: addresses %v, recorded %v", fixture.addresses, ownership.Addresses)
+	}
+	if err := removeStatic(borrowedLink(), ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.addresses) != 1 || !sameAddress(fixture.addresses[0], uplinkAddress()) {
+		t.Fatalf("after stop: %v", fixture.addresses)
+	}
+}
+
+// An address the firmware had put on a borrowed link before the run stays
+// after the run stops.
+func TestStaticAddressOnABorrowedLinkKeepsTheFirmwareAddress(t *testing.T) {
+	t.Parallel()
+	value, addressing := staticAddressing(t, "10.20.30.2/24")
+	fixture, ops := borrowedFixture()
+	firmware := *staticAddress(addressing.Static())
+	fixture.addresses = append(fixture.addresses, firmware)
+	ownership := &StaticOwnership{}
+	if err := applyStatic(value, addressing, borrowedLink(), false, ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	if len(ownership.Addresses) != 0 {
+		t.Fatalf("an address the firmware added was recorded: %v", ownership.Addresses)
+	}
+	if err := removeStatic(borrowedLink(), ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(fixture.addresses, func(address netlink.Addr) bool { return sameAddress(address, firmware) }) {
+		t.Fatalf("stop removed the firmware's address: %v", fixture.addresses)
+	}
+}
+
+// A new static address on a borrowed link retires the recorded one a
+// previous configuration added.
+func TestStaticAddressChangeRetiresTheRecordedAddress(t *testing.T) {
+	t.Parallel()
+	value, addressing := staticAddressing(t, "10.20.30.2/24")
+	fixture, ops := borrowedFixture()
+	ownership := &StaticOwnership{}
+	if err := applyStatic(value, addressing, borrowedLink(), false, ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	value, addressing = staticAddressing(t, "10.20.31.2/24")
+	if err := applyStatic(value, addressing, borrowedLink(), false, ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	want := []netlink.Addr{uplinkAddress(), *staticAddress(addressing.Static())}
+	if len(fixture.addresses) != len(want) || !sameAddress(fixture.addresses[0], want[0]) || !sameAddress(fixture.addresses[1], want[1]) {
+		t.Fatalf("addresses after the change: %v", fixture.addresses)
+	}
+	if len(ownership.Addresses) != 1 || !sameAddress(ownership.Addresses[0], want[1]) {
+		t.Fatalf("recorded addresses: %v", ownership.Addresses)
 	}
 }
 
