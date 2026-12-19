@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 
+	"github.com/kjanat/udm-iptv/internal/filemode"
 	"github.com/kjanat/udm-iptv/internal/network"
 )
 
@@ -27,6 +29,21 @@ func TestLeaseStateRoundTrip(t *testing.T) {
 	}
 	if state.Received.IsZero() || state.Owner != "run-a" || !state.Applied || state.Failure != "" || state.Lease.Address != lease.Address || state.Lease.Options["dns"] != "195.121.1.34" || len(state.Lease.StaticRoutes) != 2 {
 		t.Fatalf("lease state = %+v", state)
+	}
+}
+
+func TestLeaseStateDirectoryIsPrivate(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run", "lease.json")
+	if err := writeLeaseState(path, network.Lease{Action: "bound", Interface: "iptv"}, "run-a", nil); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != filemode.PrivateDir {
+		t.Fatalf("lease state directory mode = %o, want %o", info.Mode().Perm(), filemode.PrivateDir)
 	}
 }
 

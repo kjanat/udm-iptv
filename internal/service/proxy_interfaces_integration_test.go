@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/config/configtest"
+	"github.com/kjanat/udm-iptv/internal/filemode"
 )
 
 // The permanent multicast wrapper supplies a native source or firmware IMProxy
@@ -99,6 +101,20 @@ func TestProxyIGMPProxyConfigurationFollowsSettingsOnly(t *testing.T) {
 	value.LAN.Interfaces = []string{"br0", "br2"}
 	if proxyConfigurationError(value) == "" {
 		t.Fatal("a new downstream matched the running configuration")
+	}
+}
+
+func TestProxyConfigurationDirectoryIsPrivate(t *testing.T) {
+	enterPrivateRuntime(t)
+	if err := writeProxyConfig(configtest.KPN()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Dir(proxyConfigPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != filemode.PrivateDir {
+		t.Fatalf("proxy configuration directory mode = %o, want %o", info.Mode().Perm(), filemode.PrivateDir)
 	}
 }
 

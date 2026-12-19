@@ -87,7 +87,7 @@ func (p Pipeline) Build(ctx context.Context, image, model, cache string, release
 	if cache == "" {
 		return errCacheDirectoryRequired
 	}
-	err = os.MkdirAll(cache, filemode.SharedDir)
+	err = os.MkdirAll(cache, filemode.PrivateDir)
 	if err != nil {
 		return fmt.Errorf("create firmware cache directory %s: %w", cache, err)
 	}

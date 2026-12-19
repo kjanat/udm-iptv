@@ -40,7 +40,7 @@ type Owner struct {
 // lockDaemon takes the exclusive daemon lock in dir, which the kernel
 // releases when the holder exits. The returned function releases it.
 func lockDaemon(dir string) (func() error, error) {
-	if err := os.MkdirAll(dir, filemode.SharedDir); err != nil {
+	if err := os.MkdirAll(dir, filemode.PrivateDir); err != nil {
 		return nil, fmt.Errorf("create the daemon runtime directory: %w", err)
 	}
 	path := filepath.Join(dir, lockFile)

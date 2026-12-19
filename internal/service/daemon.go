@@ -358,7 +358,7 @@ func writeProxyConfig(value config.Config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(runtimeStatePath), filemode.SharedDir); err != nil {
+	if err := os.MkdirAll(filepath.Dir(runtimeStatePath), filemode.PrivateDir); err != nil {
 		return fmt.Errorf("create the daemon runtime directory: %w", err)
 	}
 	if err := atomicfile.Write(proxyConfigPath, []byte(rendered), filemode.PrivateFile); err != nil {

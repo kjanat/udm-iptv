@@ -35,7 +35,7 @@ func WriteLeaseState(lease network.Lease, owner string, applyErr error) error {
 }
 
 func writeLeaseState(path string, lease network.Lease, owner string, applyErr error) error {
-	if err := os.MkdirAll(filepath.Dir(path), filemode.SharedDir); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), filemode.PrivateDir); err != nil {
 		return fmt.Errorf("create lease state directory: %w", err)
 	}
 	state := LeaseState{Received: time.Now().UTC(), Owner: owner, Applied: applyErr == nil, Lease: lease}

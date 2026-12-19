@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kjanat/udm-iptv/internal/filemode"
 )
 
 var (
@@ -255,10 +257,17 @@ func TestBuildCacheAndChecksum(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(image)))}, nil
 			})}
 			p := Pipeline{Runner: runner, Images: runner, Client: client, Log: io.Discard}
-			cache := t.TempDir()
+			cache := filepath.Join(t.TempDir(), "cache")
 			err := p.Build(t.Context(), testImage, "udmpro", cache, pair)
 			if (err != nil) != test.fails {
 				t.Fatalf("build: %v", err)
+			}
+			info, err := os.Stat(cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != filemode.PrivateDir {
+				t.Fatalf("cache directory mode = %o, want %o", info.Mode().Perm(), filemode.PrivateDir)
 			}
 			if downloads != test.downloads {
 				t.Fatalf("downloads=%d, want %d", downloads, test.downloads)

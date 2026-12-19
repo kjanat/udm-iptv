@@ -53,7 +53,7 @@ jobs:
               test: "TestStatic(RunReleasesOnlyWhatItAdded|RunTakesOverTheAddressOfAnEarlierBuild|RunOnItsOwnVLANRetiresStrayAddressesAndStops|RoutesReturnWithTheUplinkAddress|RoutesReturnWithTheDHCPLease)",
               privileged: true,
             }
-          - { package: service, test: "TestProxyIGMPProxyConfigurationFollowsSettingsOnly", privileged: true }
+          - { package: service, test: "TestProxy(IGMPProxyConfigurationFollowsSettingsOnly|ConfigurationDirectoryIsPrivate)", privileged: true }
     steps:
       - *Checkout
       - parallel:

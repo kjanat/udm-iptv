@@ -9,7 +9,7 @@ package filemode
 const (
 	// PrivateDir is an owner-only directory: config, state and secret material.
 	PrivateDir = 0o700
-	// SharedDir is a world-traversable directory: installed binaries and caches.
+	// SharedDir is a world-traversable directory: installed binaries.
 	SharedDir = 0o755
 	// PrivateFile is an owner-only file: credentials, tokens and local state.
 	PrivateFile = 0o600

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/vishvananda/netlink"
+
+	"github.com/kjanat/udm-iptv/internal/filemode"
 )
 
 func TestDaemonLockRefusesASecondRun(t *testing.T) {
@@ -17,6 +19,13 @@ func TestDaemonLockRefusesASecondRun(t *testing.T) {
 	release, err := lockDaemon(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != filemode.PrivateDir {
+		t.Fatalf("runtime directory mode = %o, want %o", info.Mode().Perm(), filemode.PrivateDir)
 	}
 	if _, err := lockDaemon(dir); !errors.Is(err, errDaemonRunning) {
 		t.Fatalf("second run: %v", err)
