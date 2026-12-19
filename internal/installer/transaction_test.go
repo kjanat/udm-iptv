@@ -120,12 +120,12 @@ func TestPackageUpgradeFinishReportsTheRecordAheadAndRemovesTheCopy(t *testing.T
 		binary, previous := filepath.Join(directory, "binary"), filepath.Join(directory, ".udm-iptv.previous")
 		writeRecoveryFixture(t, binary, "rejected", filemode.Executable)
 		writeRecoveryFixture(t, previous, "previous", filemode.Executable)
-		sources := map[string]string{binary: previous}
-		snapshot, err := snapshotInstallation(directory, []string{binary}, sources)
+		recovery := replacedExecutableRecovery{restoreSources: map[string]string{binary: previous}, failureNotice: errPackageRecordAhead}
+		snapshot, err := snapshotInstallation(directory, []string{binary}, recovery.restoreSources)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = finishTransaction(snapshot, sources, nothing, nothing)(t.Context(), cause)
+		err = finishTransaction(snapshot, recovery, nothing, nothing)(t.Context(), cause)
 		if errors.Is(err, errPackageRecordAhead) != (cause != nil) || (cause != nil && !errors.Is(err, cause)) {
 			t.Fatalf("cause %v: %v", cause, err)
 		}

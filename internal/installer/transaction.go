@@ -35,7 +35,10 @@ type recoveryPath struct {
 	present bool
 }
 
-var errPackageRecordAhead = errors.New("dpkg still records the new package version while the previous executable runs; fix the cause, then run udm-iptv upgrade again")
+var (
+	errPackageRecordAhead                    = errors.New("dpkg lists the new package version while the previous executable runs, so fix the cause and run udm-iptv upgrade again")
+	errRecoveryRestoresThePackagedExecutable = errors.New("no saved copy of the executable from before the package installation exists, so recovery restores the executable dpkg installed")
+)
 
 // previousExecutable is where the Debian preinst keeps the executable dpkg
 // is about to replace, since postinst runs only after the new one is in place.
@@ -44,8 +47,8 @@ func previousExecutable(plan Plan) string {
 }
 
 // Begin snapshots a replaced or first installation before any stage mutates it. A
-// package upgrade restores the executable from the preinst's copy; without
-// that copy there is nothing to go back to.
+// package upgrade restores the executable from the preinst's copy. Without
+// that copy, recovery restores the executable dpkg installed and says so.
 func (backend SystemBackend) Begin(ctx context.Context, plan Plan) (InstallationTransaction, error) {
 	if !Installed(plan.StateDir) {
 		return beginSystemFirstInstallationRollback(plan)
@@ -53,15 +56,38 @@ func (backend SystemBackend) Begin(ctx context.Context, plan Plan) (Installation
 	if !plan.Replace {
 		return InstallationTransaction{}, nil
 	}
-	sources, recoverable, err := recoverySources(ctx, plan)
-	if err != nil || !recoverable {
-		return InstallationTransaction{}, err
-	}
-	snapshot, err := snapshotInstallation(plan.StateDir, installationManagedPaths(plan), sources)
+	packageRecord, err := QueryPackage(ctx)
 	if err != nil {
 		return InstallationTransaction{}, err
 	}
-	return InstallationTransaction{finish: finishTransaction(snapshot, sources, stopReplacementService, backend.recoverInstallation)}, nil
+	return beginReplacementRollback(plan.StateDir, installationManagedPaths(plan), packageRecord, replacementRollback{
+		installedExecutablePath: installedExecutable(plan),
+		previousExecutablePath:  previousExecutable(plan),
+		stopReplacedService:     stopReplacementService,
+		restartRestoredService:  backend.recoverInstallation,
+	})
+}
+
+type replacementRollback struct {
+	installedExecutablePath, previousExecutablePath string
+	stopReplacedService, restartRestoredService     func(context.Context) error
+}
+
+type replacedExecutableRecovery struct {
+	restoreSources map[string]string
+	failureNotice  error
+}
+
+func beginReplacementRollback(stateDir string, paths []string, packageRecord PackageRecord, rollback replacementRollback) (InstallationTransaction, error) {
+	recovery, err := planReplacedExecutableRecovery(packageRecord, rollback.installedExecutablePath, rollback.previousExecutablePath)
+	if err != nil {
+		return InstallationTransaction{}, err
+	}
+	snapshot, err := snapshotInstallation(stateDir, paths, recovery.restoreSources)
+	if err != nil {
+		return InstallationTransaction{}, err
+	}
+	return InstallationTransaction{finish: finishTransaction(snapshot, recovery, rollback.stopReplacedService, rollback.restartRestoredService)}, nil
 }
 
 func installationManagedPaths(plan Plan) []string {
@@ -151,13 +177,13 @@ func skipRecoveryStep(context.Context) error { return nil }
 // finishTransaction discards the snapshot on success and restores it on
 // failure, then removes the preinst's copies either way. A restored package
 // upgrade leaves dpkg's record ahead of the executable, which the error says.
-func finishTransaction(snapshot installationSnapshot, sources map[string]string, stop, recoverService func(context.Context) error) func(context.Context, error) error {
+func finishTransaction(snapshot installationSnapshot, recovery replacedExecutableRecovery, stop, recoverService func(context.Context) error) func(context.Context, error) error {
 	return func(ctx context.Context, cause error) error {
 		err := snapshot.finish(ctx, cause, stop, recoverService)
-		if cause != nil && len(sources) != 0 {
-			err = errors.Join(err, errPackageRecordAhead)
+		if cause != nil && recovery.failureNotice != nil {
+			err = errors.Join(err, recovery.failureNotice)
 		}
-		for _, source := range sources {
+		for _, source := range recovery.restoreSources {
 			if removeErr := os.Remove(source); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 				err = errors.Join(err, fmt.Errorf("remove the previous executable copy %s: %w", source, removeErr))
 			}
@@ -166,27 +192,20 @@ func finishTransaction(snapshot installationSnapshot, sources map[string]string,
 	}
 }
 
-// recoverySources says where a replaced file is copied from when that is
-// not its own path. A package upgrade without the preinst's copy has no
-// executable to go back to.
-func recoverySources(ctx context.Context, plan Plan) (map[string]string, bool, error) {
-	packageRecord, err := QueryPackage(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	sources := map[string]string{}
+// The Debian preinst saves the executable only when dpkg upgrades a regular file.
+func planReplacedExecutableRecovery(packageRecord PackageRecord, installedExecutablePath, previousExecutablePath string) (replacedExecutableRecovery, error) {
 	if !packageRecord.Owned() {
-		return sources, true, nil
+		return replacedExecutableRecovery{}, nil
 	}
-	previous := previousExecutable(plan)
-	if _, err := os.Stat(previous); errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
+	if _, err := os.Stat(previousExecutablePath); errors.Is(err, os.ErrNotExist) {
+		return replacedExecutableRecovery{failureNotice: errRecoveryRestoresThePackagedExecutable}, nil
 	} else if err != nil {
-		return nil, false, fmt.Errorf("inspect the previous executable %s: %w", previous, err)
+		return replacedExecutableRecovery{}, fmt.Errorf("inspect the previous executable %s: %w", previousExecutablePath, err)
 	}
-	sources[installedExecutable(plan)] = previous
-
-	return sources, true, nil
+	return replacedExecutableRecovery{
+		restoreSources: map[string]string{installedExecutablePath: previousExecutablePath},
+		failureNotice:  errPackageRecordAhead,
+	}, nil
 }
 
 // snapshotInstallation copies each path aside. A path with an entry in
