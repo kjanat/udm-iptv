@@ -308,3 +308,109 @@ func TestLegacyNetworkMigrationPreservesFailure(t *testing.T) {
 		})
 	}
 }
+
+func standaloneLegacyPlan(t *testing.T, contents string) (Plan, string) {
+	t.Helper()
+	plan := legacyNetworkPlan(t, contents)
+	if err := os.Remove(filepath.Join(plan.StateDir, legacyNetworkPending)); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(t.TempDir(), "udm-iptv.conf")
+	if err := atomicfile.Write(configPath, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	return plan, configPath
+}
+
+func assertSavedV4NetworkHandover(t *testing.T, plan Plan, contents string) {
+	t.Helper()
+	pending := filepath.Join(plan.StateDir, legacyNetworkPending)
+	info, err := os.Stat(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("pending handover mode = %o, want 600", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(pending)
+	if err != nil || string(data) != contents {
+		t.Fatalf("pending handover = %q, %v, want the v4 configuration", data, err)
+	}
+}
+
+// A standalone installation over v4 writes the handover file of the package
+// preinstall script, and activation adopts the v4 interface.
+func TestStandaloneInstallationSavesTheV4Network(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name      string
+		contents  string
+		handovers int
+	}{
+		{"tagged uplink", legacyNetworkConfig, 1},
+		{"untagged uplink", strings.ReplaceAll(legacyNetworkConfig, "IPTV_WAN_VLAN=4", "IPTV_WAN_VLAN=0"), 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			plan, configPath := standaloneLegacyPlan(t, test.contents)
+			vlan := legacyTestVLAN()
+			links := legacyTestLinks(t, vlan)
+			if err := saveV4NetworkHandover(plan, configPath, links); err != nil {
+				t.Fatal(err)
+			}
+			assertSavedV4NetworkHandover(t, plan, test.contents)
+			adopted := 0
+			links.setAlias = func(link netlink.Link, alias string) error {
+				if link != vlan || alias != legacyNetworkAlias {
+					t.Fatalf("unexpected handover: %v %q", link, alias)
+				}
+				adopted++
+				return nil
+			}
+			if err := migrateLegacyNetwork(plan, links); err != nil {
+				t.Fatal(err)
+			}
+			if adopted != test.handovers {
+				t.Fatalf("handover performed %d times, want %d", adopted, test.handovers)
+			}
+		})
+	}
+}
+
+// A live interface that v4 did not create stops the installation before the
+// v4 package is removed, and leaves no pending migration behind.
+func TestStandaloneInstallationRefusesAForeignV4Interface(t *testing.T) {
+	t.Parallel()
+	plan, configPath := standaloneLegacyPlan(t, legacyNetworkConfig)
+	vlan := legacyTestVLAN()
+	vlan.ParentIndex = 9
+	if err := saveV4NetworkHandover(plan, configPath, legacyTestLinks(t, vlan)); !errors.Is(err, errLegacyNetworkMismatch) {
+		t.Fatalf("save error = %v, want mismatch", err)
+	}
+	if _, err := os.Stat(filepath.Join(plan.StateDir, legacyNetworkPending)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pending handover after a refused save: %v", err)
+	}
+}
+
+func TestStandaloneInstallationWithoutAV4ConfigurationSavesNothing(t *testing.T) {
+	t.Parallel()
+	plan, configPath := standaloneLegacyPlan(t, legacyNetworkConfig)
+	if err := os.Remove(configPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveV4NetworkHandover(plan, configPath, legacyNetworkLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(plan.StateDir, legacyNetworkPending)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pending handover without a v4 configuration: %v", err)
+	}
+}
+
+func TestStandaloneInstallationReportsAnUnreadableV4Configuration(t *testing.T) {
+	t.Parallel()
+	plan, _ := standaloneLegacyPlan(t, legacyNetworkConfig)
+	if err := saveV4NetworkHandover(plan, t.TempDir(), legacyNetworkLinks{}); err == nil {
+		t.Fatal("a directory at the v4 configuration path was saved")
+	}
+}

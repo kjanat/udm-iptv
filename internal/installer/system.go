@@ -110,8 +110,8 @@ func (backend SystemBackend) SaveConfig(_ context.Context, plan Plan) error {
 }
 
 // RemoveLegacy removes the legacy Debian package once its config is imported.
-func (backend SystemBackend) RemoveLegacy(ctx context.Context, _ Plan) error {
-	return removeLegacyPackage(ctx, backend.Out, backend.Err)
+func (backend SystemBackend) RemoveLegacy(ctx context.Context, plan Plan) error {
+	return removeLegacyPackage(ctx, plan, backend.Out, backend.Err)
 }
 
 // CopyBinary installs the running executable into the state directory.
@@ -278,7 +278,7 @@ func removeObsoleteLegacyFiles(stateDir string) error {
 	return nil
 }
 
-func removeLegacyPackage(ctx context.Context, output, errorOutput io.Writer) error {
+func removeLegacyPackage(ctx context.Context, plan Plan, output, errorOutput io.Writer) error {
 	if _, err := os.Stat("/usr/share/udm-iptv/go-package"); err == nil {
 		return nil
 	}
@@ -294,6 +294,9 @@ func removeLegacyPackage(ctx context.Context, output, errorOutput io.Writer) err
 	}
 	if strings.TrimSpace(string(status)) != "installed" {
 		return nil
+	}
+	if err := saveV4NetworkHandover(plan, legacyPackageConfigurationPath, systemLegacyNetworkLinks()); err != nil {
+		return err
 	}
 	if err := writeString(output, "Removing the legacy Debian package after importing its configuration...\n"); err != nil {
 		return err

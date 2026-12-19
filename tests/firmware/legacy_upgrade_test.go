@@ -66,6 +66,43 @@ func TestFirmwareLegacyPackageUpgrade(t *testing.T) {
 	h.assertLegacyMigration(name)
 }
 
+// The standalone installer saves the v4 network handover and removes the v4
+// package itself.
+func TestFirmwareLegacyStandaloneInstall(t *testing.T) {
+	from, _ := firmwareImages(t)
+	packagePath := downloadPublishedPackage(t, legacyPackage)
+	h := newFirmwareHarness(t)
+	h.requirePersistenceContract(from)
+	name := h.id + "-v4-standalone"
+	h.bootWith(name, from, "bridge", false, true)
+	h.docker("cp", packagePath, name+":/root/legacy.deb")
+	h.installLegacyPackage(name)
+	h.requireLegacyService(name)
+	h.retainEvidence(name, "v4-before-install")
+	h.docker("network", "disconnect", "bridge", name)
+	h.inside(name, "dpkg-deb", "-x", "/package.deb", "/run/package")
+
+	output := h.inside(name, "/run/package"+binary, "install", "--non-interactive")
+	if !strings.Contains(output, "Removing the legacy Debian package") {
+		t.Fatalf("standalone install did not remove the v4 package:\n%s", output)
+	}
+	h.healthy(name)
+	h.assertStandaloneLegacyMigration(name)
+	saved := h.readConfig(name)
+	h.reboot(name)
+	h.healthy(name)
+	h.assertConfig(name, saved)
+	h.assertStandaloneLegacyMigration(name)
+}
+
+func (h *firmwareHarness) assertStandaloneLegacyMigration(name string) {
+	h.t.Helper()
+	h.assertLegacyNetworkMigration(name)
+	h.inside(name, "sh", "-ec", `test "$(dpkg-query -W -f='${db:Status-Status}' udm-iptv)" != installed
+test ! -e /usr/lib/udm-iptv/udm-iptvd
+test ! -e /usr/share/udm-iptv/go-package`)
+}
+
 func downloadPublishedPackage(t *testing.T, published publishedPackage) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -180,13 +217,21 @@ grep -qx 'quickleave enable' /run/igmpproxy.iptv.conf`)
 
 func (h *firmwareHarness) assertLegacyMigration(name string) {
 	h.t.Helper()
+	h.assertLegacyNetworkMigration(name)
+	h.assertPackageRecord(name, strings.TrimSpace(h.inside(name, binary, "version")))
+	h.inside(name, "sh", "-ec", `test ! -e /data/udm-iptv/debconf.preseed
+test "$(debconf-show udm-iptv | wc -l)" = 1
+debconf-show udm-iptv | grep -q 'udm-iptv/profile:'`)
+}
+
+func (h *firmwareHarness) assertLegacyNetworkMigration(name string) {
+	h.t.Helper()
 	h.assertSettings(name, map[string]string{
 		"wan-interface": "eth8", "wan-vlan": "4", "iptv-interface": "iptv",
 		"vlan-mac": "02:00:00:00:04:32", "dhcp": "true", "dhcp-routes": "nat-destinations", "lan-interface": "br0",
 		"proxy": "improxy", "igmp-version": "2", "quickleave": "true", "debug": "true",
 	})
 	h.assertLease(name)
-	h.assertPackageRecord(name, strings.TrimSpace(h.inside(name, binary, "version")))
 	h.inside(name, "sh", "-ec", `test "$(cat /sys/class/net/iptv/ifalias)" = udm-iptv
 test "$(cat /sys/class/net/iptv/address)" = 02:00:00:00:04:32
 grep -qx 'igmp enable version 2' /run/udm-iptv/proxy.conf
@@ -200,10 +245,7 @@ test "$(readlink /etc/systemd/system/multi-user.target.wants/udm-iptv.service)" 
 test "$(systemctl show -p LoadState --value udm-iptv-restore.service)" = not-found
 test ! -e /etc/udm-iptv.conf
 test -f /data/udm-iptv/legacy.conf
-test ! -e /data/udm-iptv/udm-iptv.conf
-test ! -e /data/udm-iptv/debconf.preseed
-test "$(debconf-show udm-iptv | wc -l)" = 1
-debconf-show udm-iptv | grep -q 'udm-iptv/profile:'`)
+test ! -e /data/udm-iptv/udm-iptv.conf`)
 	for _, destination := range kpnDestinations {
 		h.inside(name, "sh", "-ec", `if iptables -t nat -C POSTROUTING -d "$1" -o iptv -j MASQUERADE 2>/dev/null; then exit 1; fi`, "legacy-nat", destination)
 	}

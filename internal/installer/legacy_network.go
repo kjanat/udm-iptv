@@ -8,7 +8,9 @@ import (
 
 	"github.com/vishvananda/netlink"
 
+	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/config"
+	"github.com/kjanat/udm-iptv/internal/filemode"
 )
 
 const (
@@ -86,6 +88,28 @@ func pendingLegacyNetwork(stateDir string) (config.Config, bool, error) {
 	}
 
 	return previous, previous.WAN.VLAN != 0, nil
+}
+
+// saveV4NetworkHandover writes the v4 configuration to the pending handover
+// file and checks it against the live interface. The Debian preinstall script
+// writes the same file for a package upgrade.
+func saveV4NetworkHandover(plan Plan, configPath string, links legacyNetworkLinks) error {
+	data, err := os.ReadFile(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read v4 configuration %s: %w", configPath, err)
+	}
+	pending := filepath.Join(plan.StateDir, legacyNetworkPending)
+	if err := atomicfile.Write(pending, data, filemode.PrivateFile); err != nil {
+		return fmt.Errorf("save v4 network handover: %w", err)
+	}
+	if _, err := inspectLegacyNetwork(plan, links); err != nil {
+		return errors.Join(err, os.Remove(pending))
+	}
+
+	return nil
 }
 
 // migrateLegacyNetwork performs the handover inspectLegacyNetwork decided.
