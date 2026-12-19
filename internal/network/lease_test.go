@@ -682,6 +682,31 @@ func TestStaticAddressOnABorrowedLinkKeepsTheFirmwareAddress(t *testing.T) {
 	}
 }
 
+// An earlier build left its static address on the uplink after a stop. A
+// claim before the first start puts that address in ownership, and the next
+// stop removes it.
+func TestClaimedStaticAddressLeavesWithTheRun(t *testing.T) {
+	t.Parallel()
+	value, addressing := staticAddressing(t, "10.20.30.2/24")
+	fixture, ops := borrowedFixture()
+	fixture.addresses = append(fixture.addresses, *staticAddress(addressing.Static()))
+	ownership := &StaticOwnership{}
+	ownership.Claim(addressing.Static())
+	ownership.Claim(addressing.Static())
+	if err := applyStatic(value, addressing, borrowedLink(), false, ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	if len(ownership.Addresses) != 1 {
+		t.Fatalf("addresses in ownership: %v", ownership.Addresses)
+	}
+	if err := removeStatic(borrowedLink(), ownership, ops); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.addresses) != 1 || !sameAddress(fixture.addresses[0], uplinkAddress()) {
+		t.Fatalf("after stop: %v", fixture.addresses)
+	}
+}
+
 // A new static address on a borrowed link retires the address in ownership
 // from the previous configuration.
 func TestStaticAddressChangeRetiresTheRecordedAddress(t *testing.T) {

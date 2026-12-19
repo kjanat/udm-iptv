@@ -108,7 +108,7 @@ func removeStateFiles(root *os.Root, configPath string, options UninstallOptions
 func ownedStateFiles(root *os.Root, configPath string, options UninstallOptions) []string {
 	// The lock inode survives removal, including after its holder releases it:
 	// another process may already have opened that inode before taking flock.
-	files := []string{"bin/udhcpc-hook", network.StaticRoutesOwnedFile}
+	files := []string{"bin/udhcpc-hook", network.StaticRoutesOwnedFile, network.StaticAddressOwnedFile}
 	if !options.FromPackage {
 		files = append(files, "bin/udm-iptv")
 	}

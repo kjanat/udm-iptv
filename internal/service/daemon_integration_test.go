@@ -145,6 +145,36 @@ func TestStaticRoutesReturnWithTheUplinkAddress(t *testing.T) {
 	assertRoute(t, uplink, "198.51.100.0/24", false)
 }
 
+// A preview build before static-network.json left its static address on the
+// untagged uplink after a stop. The first start of this build takes the
+// address over, and later starts leave an address already on the uplink to
+// the firmware.
+func TestStaticRunTakesOverTheAddressOfAnEarlierBuild(t *testing.T) {
+	enterPrivateRuntime(t)
+	uplink := addUpLink(t, "wan-test")
+	left := mustAddress(t, "10.20.30.2/24")
+	if err := netlink.AddrAdd(uplink, left); err != nil {
+		t.Fatal(err)
+	}
+	configPath, stateDir := staticDaemonFixture(t, "10.20.30.2/24")
+
+	first := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, first)
+	stopStaticDaemon(t, first)
+	assertAddress(t, uplink, "10.20.30.2/24", false)
+	if _, err := os.Stat(filepath.Join(stateDir, network.StaticAddressOwnedFile)); err != nil {
+		t.Fatalf("ownership marker after the first start: %v", err)
+	}
+
+	if err := netlink.AddrAdd(uplink, left); err != nil {
+		t.Fatal(err)
+	}
+	second := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, second)
+	stopStaticDaemon(t, second)
+	assertAddress(t, uplink, "10.20.30.2/24", true)
+}
+
 // addUpLink adds a veth pair and brings both ends up, so name has a carrier.
 func addUpLink(t *testing.T, name string) netlink.Link {
 	t.Helper()

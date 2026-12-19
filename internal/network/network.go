@@ -449,6 +449,14 @@ type StaticOwnership struct {
 	Addresses []netlink.Addr  `json:"addresses,omitempty"`
 }
 
+// Claim adds the static address for prefix to ownership.
+func (ownership *StaticOwnership) Claim(prefix netip.Prefix) {
+	address := *staticAddress(prefix)
+	if !slices.ContainsFunc(ownership.Addresses, func(known netlink.Addr) bool { return sameAddress(known, address) }) {
+		ownership.Addresses = append(ownership.Addresses, address)
+	}
+}
+
 // ApplyStatic sets the configured static address and static routes on link
 // and adds to ownership the ones it installed. On an owned link it also
 // retires any IPv4 address a previous configuration left behind. On a
@@ -504,6 +512,11 @@ const routeProtocolStatic = 200
 // StaticRoutesOwnedFile is the state directory entry the daemon writes once
 // its configured routes carry routeProtocolStatic.
 const StaticRoutesOwnedFile = "static-routes.owned"
+
+// StaticAddressOwnedFile is the state directory entry the daemon writes once
+// it lists its static address in static-network.json. Earlier builds left
+// that address on an untagged uplink after a stop.
+const StaticAddressOwnedFile = "static-address.owned"
 
 // ApplyStaticRoutes installs the configured unicast routes on link, deletes
 // the routes in ownership outside the configuration, and lists the configured

@@ -454,12 +454,17 @@ func (application *Daemon) startConnection(ctx context.Context, value config.Con
 	}
 
 	adopt, ownRoutes := application.staticRouteAdoption()
+	claimAddress, ownAddress := application.firstStart(network.StaticAddressOwnedFile)
 	if err := claimed.static.change(func(ownership *network.StaticOwnership) error {
+		if prefix := addressing.Static(); claimAddress && prefix.IsValid() {
+			ownership.Claim(prefix)
+		}
+
 		return network.ApplyStatic(value, addressing, claimed.link, adopt, ownership)
 	}); err != nil {
 		return nil, staticFailure, fmt.Errorf("apply the static IPTV network: %w", err)
 	}
-	if err := ownRoutes(); err != nil {
+	if err := errors.Join(ownRoutes(), ownAddress()); err != nil {
 		return nil, staticFailure, err
 	}
 
@@ -495,14 +500,20 @@ func (application *Daemon) startDHCPConnection(ctx context.Context, value config
 // Before the ownership marker exists, the first start takes over the
 // unmarked routes an earlier version left on the uplink.
 func (application *Daemon) staticRouteAdoption() (bool, func() error) {
-	marker := filepath.Join(application.StateDir, network.StaticRoutesOwnedFile)
+	return application.firstStart(network.StaticRoutesOwnedFile)
+}
+
+// firstStart reports whether the marker in the state directory is absent,
+// with the function that writes it.
+func (application *Daemon) firstStart(name string) (bool, func() error) {
+	marker := filepath.Join(application.StateDir, name)
 	if _, err := os.Stat(marker); err == nil {
 		return false, func() error { return nil }
 	}
 
 	return true, func() error {
 		if err := atomicfile.Write(marker, []byte{}, filemode.PrivateFile); err != nil {
-			return fmt.Errorf("record the configured route ownership: %w", err)
+			return fmt.Errorf("write the ownership marker %s: %w", name, err)
 		}
 
 		return nil
