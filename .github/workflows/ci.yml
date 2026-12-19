@@ -45,7 +45,11 @@ jobs:
       matrix:
         include:
           - { package: network, test: "Test.*", privileged: true }
-          - { package: service, test: "TestProxy(StateFailureReapsProcess|StateAndStop)", privileged: false }
+          - {
+              package: service,
+              test: "TestProxy(StateFailureReapsProcess|StateAndStop|LaunchTerminalReleaseFailureRemovesTheRuntimeState|LaunchStateWriteFailureFinishesTheOutput|LaunchStopRemovesTheRuntimeState)",
+              privileged: false,
+            }
           - { package: service, test: "TestSystemd(Lifecycle|PauseFailureRestoresService)", privileged: true }
           - { package: service, test: "TestSecondDaemonCannotTakeTheIPTVNetwork", privileged: true }
           - {

@@ -122,7 +122,6 @@ func (application *Daemon) Run(parent context.Context) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, stopProxy()) }()
-	defer removeIgnoringError(runtimeStatePath)
 
 	return application.supervise(ctx, supervised{
 		program: value.Proxy.Program, config: value, proxy: process, dhcp: dhcp, network: networkFailure,
@@ -409,15 +408,8 @@ func (application *Daemon) launchProxy(ctx context.Context, value config.Config)
 		return nil, nil, err
 	}
 	state := RuntimeState{StartedAt: time.Now().UTC(), Proxy: value.Proxy.Program, Target: network.Target(value)}
-	process, err := startProxy(proxy, runtimeStatePath, state)
-	if err != nil {
-		return nil, nil, errors.Join(fmt.Errorf("start %s: %w", value.Proxy.Program, err), output.finish())
-	}
-	if err := output.started(); err != nil {
-		return nil, nil, errors.Join(err, process.stop(), output.finish())
-	}
 
-	return process, func() error { return errors.Join(process.stop(), output.finish()) }, nil
+	return startProxyReleaseItsTerminalAndRemoveTheRuntimeStateOnEveryFailureOrStop(proxy, output, runtimeStatePath, state)
 }
 
 func (application *Daemon) proxyCommand(ctx context.Context, value config.Config) (*exec.Cmd, *processOutput, error) {

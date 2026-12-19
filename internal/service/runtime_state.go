@@ -22,6 +22,24 @@ func startProxy(command *exec.Cmd, path string, state RuntimeState) (*managedPro
 	return process, nil
 }
 
+func startProxyReleaseItsTerminalAndRemoveTheRuntimeStateOnEveryFailureOrStop(command *exec.Cmd, output *processOutput, path string, state RuntimeState) (*managedProcess, func() error, error) {
+	process, err := startProxy(command, path, state)
+	if err != nil {
+		return nil, nil, errors.Join(fmt.Errorf("start %s: %w", state.Proxy, err), output.finish())
+	}
+	if err := output.started(); err != nil {
+		removeIgnoringError(path)
+
+		return nil, nil, errors.Join(err, process.stop(), output.finish())
+	}
+
+	return process, func() error {
+		removeIgnoringError(path)
+
+		return errors.Join(process.stop(), output.finish())
+	}, nil
+}
+
 func writeRuntimeState(path string, state RuntimeState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
