@@ -442,7 +442,7 @@ func proxyArguments(value config.Config) []string {
 // address, returning the channel that reports the mode's later failures.
 func (application *Daemon) startConnection(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (*managedProcess, <-chan error, error) {
 	if addressing.DHCP() {
-		return application.startDHCPConnection(ctx, value, claimed)
+		return application.startDHCPConnection(ctx, value, addressing, claimed)
 	}
 	var staticFailure <-chan error
 	if addressing.Static().IsValid() || len(value.WAN.StaticRoutes) > 0 {
@@ -471,7 +471,7 @@ func (application *Daemon) startConnection(ctx context.Context, value config.Con
 	return nil, staticFailure, nil
 }
 
-func (application *Daemon) startDHCPConnection(ctx context.Context, value config.Config, claimed claimedNetwork) (*managedProcess, <-chan error, error) {
+func (application *Daemon) startDHCPConnection(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (*managedProcess, <-chan error, error) {
 	_, _ = sdnotify.SdNotify(false, "STATUS=Waiting for the IPTV DHCP lease")
 	if err := network.ResetLease(claimed.link); err != nil {
 		return nil, nil, fmt.Errorf("reset previous DHCP lease: %w", err)
@@ -493,8 +493,31 @@ func (application *Daemon) startDHCPConnection(ctx context.Context, value config
 	if err != nil {
 		return dhcp, nil, fmt.Errorf("watch the IPTV DHCP address: %w", err)
 	}
+	if len(value.WAN.StaticRoutes) == 0 {
+		return dhcp, lost, nil
+	}
+	routes, err := startStaticReconciler(ctx, value, addressing, claimed)
+	if err != nil {
+		return dhcp, lost, err
+	}
 
-	return dhcp, lost, nil
+	return dhcp, firstFailure(ctx, lost, routes), nil
+}
+
+// firstFailure forwards the first failure that either channel reports.
+func firstFailure(ctx context.Context, left, right <-chan error) <-chan error {
+	merged := make(chan error, 1)
+	go func() {
+		select {
+		case <-ctx.Done():
+		case err := <-left:
+			merged <- err
+		case err := <-right:
+			merged <- err
+		}
+	}()
+
+	return merged
 }
 
 // Before the ownership marker exists, the first start takes over the

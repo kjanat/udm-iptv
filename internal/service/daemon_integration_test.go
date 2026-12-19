@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -173,6 +174,69 @@ func TestStaticRunTakesOverTheAddressOfAnEarlierBuild(t *testing.T) {
 	waitProxyStarted(t, second)
 	stopStaticDaemon(t, second)
 	assertAddress(t, uplink, "10.20.30.2/24", true)
+}
+
+// A DHCP deconfig removes the last address of the uplink, and Linux removes
+// the configured routes with it. The daemon installs them again when the next
+// lease brings an address back.
+func TestStaticRoutesReturnWithTheDHCPLease(t *testing.T) {
+	enterPrivateRuntime(t)
+	uplink := addUpLink(t, "wan-test")
+	configPath, stateDir := dhcpDaemonFixture(t, "192.0.2.60/24")
+
+	process := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, process)
+	lease := mustAddress(t, "192.0.2.60/24")
+	assertRoute(t, uplink, "198.51.100.0/24", true)
+	if err := netlink.AddrDel(uplink, lease); err != nil {
+		t.Fatal(err)
+	}
+	assertRoute(t, uplink, "198.51.100.0/24", false)
+	if err := netlink.AddrAdd(uplink, lease); err != nil {
+		t.Fatal(err)
+	}
+	waitRoute(t, uplink, "198.51.100.0/24")
+	stopStaticDaemon(t, process)
+}
+
+// dhcpDaemonFixture configures DHCP on the untagged uplink wan-test with one
+// configured route. Its udhcpc stand-in puts address on the uplink and writes
+// the lease file the DHCP hook would write.
+func dhcpDaemonFixture(t *testing.T, address string) (string, string) {
+	t.Helper()
+	configPath, stateDir, _ := daemonFixture(t)
+	value, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value.WAN.VLAN = 0
+	value.WAN.StaticRoutes = []string{"198.51.100.0/24"}
+	if err := config.Save(configPath, value); err != nil {
+		t.Fatal(err)
+	}
+	target := network.Target(value)
+	managed := mustAddress(t, address)
+	data, err := json.Marshal(LeaseState{Owner: "OWNER", Applied: true, Lease: network.Lease{Action: "bound", Interface: target, ManagedAddresses: []netlink.Addr{*managed}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := filepath.Join(stateDir, "lease.template")
+	if err := atomicfile.Write(template, data, filemode.PrivateFile); err != nil {
+		t.Fatal(err)
+	}
+	udhcpc := fmt.Sprintf("#!/bin/sh\nip addr add %s dev %s\nsed \"s/OWNER/$%s/\" %s > %s\nexec sleep 60\n", address, target, OwnerEnvironment, template, leaseStatePath)
+	for name, script := range map[string]string{
+		"udhcpc":              udhcpc,
+		config.ProxyImproxy:   "#!/bin/sh\nexec sleep 60\n",
+		config.ProxyIgmpproxy: "#!/bin/sh\nexec sleep 60\n",
+		"iptables":            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'iptables v1.8.10'\nexit 0\n",
+	} {
+		if err := atomicfile.Write(filepath.Join(stateDir, "stand-ins", name), []byte(script), filemode.PrivateExecutable); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return configPath, stateDir
 }
 
 // addUpLink adds a veth pair and brings both ends up, so name has a carrier.

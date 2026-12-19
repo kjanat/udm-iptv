@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vishvananda/netlink"
 
@@ -159,6 +160,26 @@ func TestStaticReapplicationFollowsTheAddressUpdate(t *testing.T) {
 	} {
 		if got := staticReapplication(test.value, addressing, link, test.update) != nil; got != test.want {
 			t.Errorf("%s: reapplies %t, want %t", name, got, test.want)
+		}
+	}
+}
+
+func TestFirstFailureForwardsEitherChannel(t *testing.T) {
+	t.Parallel()
+	for name, fromLeft := range map[string]bool{"left": true, "right": false} {
+		left, right := make(chan error, 1), make(chan error, 1)
+		if fromLeft {
+			left <- errInjectedRouteAdd
+		} else {
+			right <- errInjectedRouteAdd
+		}
+		select {
+		case err := <-firstFailure(t.Context(), left, right):
+			if !errors.Is(err, errInjectedRouteAdd) {
+				t.Errorf("%s: forwarded %v", name, err)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s: failure was not forwarded", name)
 		}
 	}
 }
