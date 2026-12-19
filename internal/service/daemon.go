@@ -153,18 +153,18 @@ func startupConfiguration(ctx context.Context, path string) (config.Config, conf
 	return value, addressing, nil
 }
 
-// claimedNetwork is the IPTV interface a run holds, with the run's owner
-// record and the record of the static routes and address it added.
+// claimedNetwork holds the IPTV interface, the owner entry and the static
+// network ownership of one run.
 type claimedNetwork struct {
 	link   netlink.Link
 	owner  Owner
 	static *staticRecord
 }
 
-// claimNetwork takes the daemon lock, prepares the IPTV interface and records
-// this run as its owner. The returned function removes the recorded static
-// routes and address, the interface and the owner record, and releases the
-// lock last.
+// claimNetwork takes the daemon lock, prepares the IPTV interface and writes
+// the owner file of this run. The returned function removes the static routes
+// and address in the ownership file, the interface and the owner file, and
+// releases the lock last.
 func claimNetwork(value config.Config) (claimedNetwork, func() error, error) {
 	release, err := lockDaemon(runtimeDir)
 	if err != nil {

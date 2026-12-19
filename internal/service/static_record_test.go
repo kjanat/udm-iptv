@@ -40,7 +40,7 @@ func TestStaticRecordSurvivesARestartAndLeavesWithTheRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reloaded.ownership.Routes) != 1 || reloaded.ownership.Routes[0].Dst.String() != "198.51.100.0/24" {
-		t.Fatalf("reloaded record: %+v", reloaded.ownership)
+		t.Fatalf("reloaded ownership: %+v", reloaded.ownership)
 	}
 	if err := reloaded.release(func(ownership *network.StaticOwnership) error {
 		ownership.Routes = nil
@@ -50,7 +50,7 @@ func TestStaticRecordSurvivesARestartAndLeavesWithTheRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(directory, staticRecordFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("an empty record stays on disk: %v", err)
+		t.Fatalf("an empty ownership file stays on disk: %v", err)
 	}
 }
 
@@ -74,7 +74,7 @@ func TestStaticRecordKeepsAFailedChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reloaded.ownership.Routes) != 1 {
-		t.Fatalf("a failed change lost its record: %+v", reloaded.ownership)
+		t.Fatalf("a failed change lost its ownership: %+v", reloaded.ownership)
 	}
 }
 
@@ -97,7 +97,7 @@ func TestStaticRecordRefusesChangesAfterRelease(t *testing.T) {
 		t.Fatalf("second release: %v after %d removals", err, removals)
 	}
 	err = record.change(func(*network.StaticOwnership) error {
-		t.Fatal("a released record ran a change")
+		t.Fatal("a change ran after release")
 
 		return nil
 	})
@@ -113,7 +113,7 @@ func TestStaticRecordRejectsACorruptFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := loadStaticRecord(directory); err == nil {
-		t.Fatal("a corrupt record loaded")
+		t.Fatal("a corrupt ownership file loaded")
 	}
 }
 

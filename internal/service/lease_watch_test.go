@@ -154,8 +154,8 @@ func TestLeaseAddressWatchChecksTheLinkAtStart(t *testing.T) {
 
 var errInjectedRouteReplace = errors.New("apply DHCP route 213.75.112.0/21: no such process")
 
-// startRecordWatch watches a link that keeps its lease address while the
-// hook's record of the last lease says whether the hook applied it.
+// startRecordWatch watches a link with its lease address in place. The
+// returned flag sets whether the hook failed to apply the lease.
 func startRecordWatch(t *testing.T) (*addressWatch, *atomic.Bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -176,8 +176,8 @@ func startRecordWatch(t *testing.T) (*addressWatch, *atomic.Bool) {
 	return watch, failed
 }
 
-// A renewal the hook could not apply sends no address event. The watch
-// reads the record and fails the run with the hook's reason.
+// A failed renewal sends no address event. The watch reads the lease file
+// and fails the run with the reason from the hook.
 func TestLeaseWatchReportsARenewalTheHookFailedToApply(t *testing.T) {
 	t.Parallel()
 	watch, failed := startRecordWatch(t)
@@ -230,8 +230,8 @@ func TestLeaseAddressesOnCountsOnlyTheHooksAddresses(t *testing.T) {
 	}
 }
 
-// The hook keeps the address of a renewal whose routes failed, so the
-// address alone does not show the lease is applied.
+// After a renewal with failed routes, the lease address stays on the link.
+// The lease file then makes the count fail with errLeaseNotApplied.
 func TestLeaseAddressesOnRejectsALeaseTheHookFailedToApply(t *testing.T) {
 	t.Parallel()
 	lease, err := netlink.ParseAddr("10.207.101.2/20")

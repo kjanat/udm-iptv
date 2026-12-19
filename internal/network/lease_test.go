@@ -593,12 +593,12 @@ func TestStaticRoutesRetireTheirOwnObsoleteRoutes(t *testing.T) {
 		t.Fatalf("after stop: %v", describeRoutes(fixture.routes))
 	}
 	if len(ownership.Routes) != 0 {
-		t.Fatalf("stop kept recorded routes: %v", describeRoutes(ownership.Routes))
+		t.Fatalf("stop left routes in ownership: %v", describeRoutes(ownership.Routes))
 	}
 }
 
-// Another owner can mark its routes with the same protocol number. Only the
-// routes this program recorded are retired, on start and on stop.
+// Another owner can mark its routes with the same protocol number. Start and
+// stop retire only the routes in ownership.
 func TestStaticRoutesLeaveUnrecordedMarkedRoutesAlone(t *testing.T) {
 	t.Parallel()
 	value := config.Config{}
@@ -617,7 +617,7 @@ func TestStaticRoutesLeaveUnrecordedMarkedRoutesAlone(t *testing.T) {
 		t.Fatalf("after start: %v", got)
 	}
 	if got := describeRoutes(ownership.Routes); !slices.Equal(got, []string{"213.75.112.0/21 on-link metric 0"}) {
-		t.Fatalf("recorded routes: %v", got)
+		t.Fatalf("routes in ownership: %v", got)
 	}
 	if err := removeStatic(ownedLink(), ownership, fixture.ops()); err != nil {
 		t.Fatal(err)
@@ -638,8 +638,8 @@ func staticAddressing(t *testing.T, address string) (config.Config, config.Addre
 	return value, addressing
 }
 
-// A static address on an interface the firmware owns, such as BT's untagged
-// uplink, is removed on stop.
+// A stop removes the static address from a borrowed link, such as the
+// untagged uplink of BT.
 func TestStaticAddressOnABorrowedLinkLeavesWithTheRun(t *testing.T) {
 	t.Parallel()
 	value, addressing := staticAddressing(t, "10.20.30.2/24")
@@ -649,7 +649,7 @@ func TestStaticAddressOnABorrowedLinkLeavesWithTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(fixture.addresses) != 2 || len(ownership.Addresses) != 1 {
-		t.Fatalf("after start: addresses %v, recorded %v", fixture.addresses, ownership.Addresses)
+		t.Fatalf("after start: addresses %v, ownership %v", fixture.addresses, ownership.Addresses)
 	}
 	if err := removeStatic(borrowedLink(), ownership, ops); err != nil {
 		t.Fatal(err)
@@ -672,7 +672,7 @@ func TestStaticAddressOnABorrowedLinkKeepsTheFirmwareAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(ownership.Addresses) != 0 {
-		t.Fatalf("an address the firmware added was recorded: %v", ownership.Addresses)
+		t.Fatalf("ownership claims the firmware address: %v", ownership.Addresses)
 	}
 	if err := removeStatic(borrowedLink(), ownership, ops); err != nil {
 		t.Fatal(err)
@@ -682,8 +682,8 @@ func TestStaticAddressOnABorrowedLinkKeepsTheFirmwareAddress(t *testing.T) {
 	}
 }
 
-// A new static address on a borrowed link retires the recorded one a
-// previous configuration added.
+// A new static address on a borrowed link retires the address in ownership
+// from the previous configuration.
 func TestStaticAddressChangeRetiresTheRecordedAddress(t *testing.T) {
 	t.Parallel()
 	value, addressing := staticAddressing(t, "10.20.30.2/24")
@@ -701,7 +701,7 @@ func TestStaticAddressChangeRetiresTheRecordedAddress(t *testing.T) {
 		t.Fatalf("addresses after the change: %v", fixture.addresses)
 	}
 	if len(ownership.Addresses) != 1 || !sameAddress(ownership.Addresses[0], want[1]) {
-		t.Fatalf("recorded addresses: %v", ownership.Addresses)
+		t.Fatalf("addresses in ownership: %v", ownership.Addresses)
 	}
 }
 

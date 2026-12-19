@@ -86,8 +86,8 @@ func TestSecondDaemonCannotTakeTheIPTVNetwork(t *testing.T) {
 	stopDaemon(t, third)
 }
 
-// A static run on an untagged uplink removes its address and routes on stop
-// and leaves another owner's route with the same protocol number alone.
+// A static run on an untagged uplink removes its address and routes on stop.
+// A route of another owner with the same protocol number stays in the table.
 func TestStaticRunReleasesOnlyWhatItAdded(t *testing.T) {
 	enterPrivateRuntime(t)
 	uplink := addUpLink(t, "wan-test")
@@ -105,7 +105,7 @@ func TestStaticRunReleasesOnlyWhatItAdded(t *testing.T) {
 	assertRoute(t, uplink, "198.51.100.0/24", true)
 	assertRoute(t, administrator, "198.18.0.0/15", true)
 	if _, err := os.Stat(filepath.Join(runtimeDir, staticRecordFile)); err != nil {
-		t.Fatalf("static network record: %v", err)
+		t.Fatalf("static network file: %v", err)
 	}
 
 	stopStaticDaemon(t, process)
@@ -113,7 +113,7 @@ func TestStaticRunReleasesOnlyWhatItAdded(t *testing.T) {
 	assertRoute(t, uplink, "198.51.100.0/24", false)
 	assertRoute(t, administrator, "198.18.0.0/15", true)
 	if _, err := os.Stat(filepath.Join(runtimeDir, staticRecordFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("static network record after stop: %v", err)
+		t.Fatalf("static network file after stop: %v", err)
 	}
 }
 
@@ -187,16 +187,16 @@ func onLinkRoute(t *testing.T, link netlink.Link, destination string) netlink.Ro
 	return netlink.Route{LinkIndex: link.Attrs().Index, Dst: prefix, Scope: netlink.SCOPE_LINK}
 }
 
-// staticDaemonFixture configures an untagged uplink on wan-test with the
-// given static address, or with the address the test assigns when it is
-// empty, and one configured route.
+// staticDaemonFixture configures an untagged uplink on wan-test with one
+// configured route and the given static address. An empty address leaves the
+// addressing to the test.
 func staticDaemonFixture(t *testing.T, address string) (string, string) {
 	t.Helper()
 	configPath, stateDir, _ := daemonFixture(t)
 	for name, script := range map[string]string{
 		config.ProxyImproxy:   "#!/bin/sh\nexec sleep 60\n",
 		config.ProxyIgmpproxy: "#!/bin/sh\nexec sleep 60\n",
-		"iptables":            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'iptables v1.8.10 (legacy)'\nexit 0\n",
+		"iptables":            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'iptables v1.8.10'\nexit 0\n",
 	} {
 		if err := atomicfile.Write(filepath.Join(stateDir, "stand-ins", name), []byte(script), filemode.PrivateExecutable); err != nil {
 			t.Fatal(err)

@@ -403,18 +403,17 @@ func (catalog Catalog) Apply(id string, current Config) (Config, error) {
 	return value, nil
 }
 
-// physicalWAN is the port under current's uplink: the parent of a
-// sub-interface such as eth9.35, or nothing for a fixed provider interface
-// such as MagentaTV's ppp0, which runs over a port the configuration does not
-// name.
-func (catalog Catalog) physicalWAN(current Config) string {
-	if previous, found := catalog.Profile(current.Profile); found {
-		template := previous.Config.WAN.Interface
-		if template != "" && !strings.HasPrefix(template, "eth8.") && current.WAN.Interface == template {
+// physicalWAN returns the port under the uplink of previous. For a
+// sub-interface such as eth9.35 it returns the parent. For a fixed provider
+// interface such as MagentaTV's ppp0 it returns an empty name.
+func (catalog Catalog) physicalWAN(previous Config) string {
+	if profile, found := catalog.Profile(previous.Profile); found {
+		template := profile.Config.WAN.Interface
+		if template != "" && !strings.HasPrefix(template, "eth8.") && previous.WAN.Interface == template {
 			return ""
 		}
 	}
-	parent, _, _ := strings.Cut(current.WAN.Interface, ".")
+	parent, _, _ := strings.Cut(previous.WAN.Interface, ".")
 
 	return parent
 }

@@ -16,15 +16,15 @@ import (
 // discovery rounds well inside it.
 const dhcpRecoveryTimeout = 2 * dhcpAcquireTimeout
 
-// leaseRecordPoll is how often the watch reads the hook's lease record. A
-// renewal that keeps its address changes the record without an address event.
+// leaseRecordPoll is how often the watch reads lease.json. A renewal with an
+// unchanged address rewrites lease.json and sends no address event.
 const leaseRecordPoll = time.Second
 
 var errIPTVAddressLost = errors.New("the IPTV interface lost its IPv4 address and the DHCP client did not restore it")
 
 // watchLeaseAddress reports on the returned channel when, for
-// dhcpRecoveryTimeout, link carries none of the addresses the DHCP hook
-// recorded as its own or the hook failed to apply the last lease.
+// dhcpRecoveryTimeout, link carries none of the hook's addresses in
+// lease.json, or lease.json says the hook failed to apply the last lease.
 func watchLeaseAddress(ctx context.Context, link netlink.Link) (<-chan error, error) {
 	failures := make(chan error, 1)
 	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
@@ -49,9 +49,10 @@ func watchLeaseAddress(ctx context.Context, link netlink.Link) (<-chan error, er
 	return failures, nil
 }
 
-// leaseAddressesOn counts the addresses the hook's lease record claims that
-// the link still carries. Other addresses on a shared uplink do not count. A
-// record of a lease the hook failed to apply is errLeaseNotApplied.
+// leaseAddressesOn counts the hook's addresses in the lease file at statePath
+// that the link still carries. Other addresses on a shared uplink do not
+// count. It returns errLeaseNotApplied when the hook failed to apply the
+// lease in the file.
 func leaseAddressesOn(statePath string, list func() ([]netlink.Addr, error)) (int, error) {
 	state, err := readLeaseState(statePath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -78,8 +79,8 @@ func leaseAddressesOn(statePath string, list func() ([]netlink.Addr, error)) (in
 }
 
 // leaseAddressWatch times how long the link has been without its lease
-// address or with a lease the hook failed to apply. A zero poll reads the
-// lease record only on address events and when the timer expires.
+// address, or with an unapplied lease. With a zero poll, the watch reads the
+// lease file only on address events and when the timer expires.
 type leaseAddressWatch struct {
 	linkIndex int
 	remaining func() (int, error)

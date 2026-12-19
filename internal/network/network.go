@@ -442,18 +442,18 @@ func EgressAddress() (netip.Addr, error) {
 	return address.Unmap(), nil
 }
 
-// StaticOwnership records the configured routes and the static address this
-// program added to the uplink. A stop removes them and leaves every other
-// route and address in place.
+// StaticOwnership lists the configured routes and the static address this
+// program added to the uplink. A stop removes only these.
 type StaticOwnership struct {
 	Routes    []netlink.Route `json:"routes,omitempty"`
 	Addresses []netlink.Addr  `json:"addresses,omitempty"`
 }
 
 // ApplyStatic sets the configured static address and static routes on link
-// and records in owned the ones it added. On an owned link it also retires
-// any IPv4 address a previous configuration left behind, and on a borrowed
-// link the recorded address a previous configuration added.
+// and adds to ownership the ones it installed. On an owned link it also
+// retires any IPv4 address a previous configuration left behind. On a
+// borrowed link it retires the address in ownership from a previous
+// configuration.
 func ApplyStatic(value config.Config, addressing config.Addressing, link netlink.Link, adopt bool, ownership *StaticOwnership) error {
 	return applyStatic(value, addressing, link, adopt, ownership, systemOperations())
 }
@@ -468,8 +468,8 @@ func applyStatic(value config.Config, addressing config.Addressing, link netlink
 	return applyStaticRoutes(value, link, adopt, ownership, ops)
 }
 
-// applyStaticAddress records the address as added unless another owner had
-// put it on the link before.
+// applyStaticAddress adds the address to ownership unless another owner put
+// it on the link first.
 func applyStaticAddress(link netlink.Link, address *netlink.Addr, ownership *StaticOwnership, ops leaseOperations) error {
 	present, err := ops.addresses(link, netlink.FAMILY_V4)
 	if err != nil {
@@ -505,16 +505,16 @@ const routeProtocolStatic = 200
 // its configured routes carry routeProtocolStatic.
 const StaticRoutesOwnedFile = "static-routes.owned"
 
-// ApplyStaticRoutes installs the configured unicast routes on link, retires
-// the recorded ones that are no longer configured, and records the result in
-// owned. With adopt set, an unmarked on-link route to a configured
-// destination on link is taken over.
+// ApplyStaticRoutes installs the configured unicast routes on link, deletes
+// the routes in ownership outside the configuration, and lists the configured
+// routes in ownership. With adopt set, an unmarked on-link route to a
+// configured destination on link is taken over.
 func ApplyStaticRoutes(value config.Config, link netlink.Link, adopt bool, ownership *StaticOwnership) error {
 	return applyStaticRoutes(value, link, adopt, ownership, systemOperations())
 }
 
-// RemoveStatic deletes the routes and, on a borrowed link, the address that
-// ownership records.
+// RemoveStatic deletes the routes in ownership and, on a borrowed link, the
+// address in ownership.
 func RemoveStatic(link netlink.Link, ownership *StaticOwnership) error {
 	return removeStatic(link, ownership, systemOperations())
 }
@@ -597,9 +597,9 @@ func staticRoutes(value config.Config, linkIndex int) ([]netlink.Route, error) {
 	return routes, nil
 }
 
-// pruneStaticRoutes deletes the recorded routes that are not in desired, on
-// any interface, and returns the routes left. After a failed delete,
-// ownership still records the routes pruning has not deleted.
+// pruneStaticRoutes deletes the routes in ownership outside desired, on any
+// interface, and returns the routes left in the table. After a failed delete,
+// ownership still lists the routes it has yet to delete.
 func pruneStaticRoutes(desired []netlink.Route, ownership *StaticOwnership, ops leaseOperations) ([]netlink.Route, error) {
 	current, err := ops.routes(netlink.FAMILY_V4, &netlink.Route{Table: unix.RT_TABLE_MAIN}, netlink.RT_FILTER_TABLE)
 	if err != nil {
