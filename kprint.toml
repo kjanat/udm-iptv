@@ -34,3 +34,4 @@ associations     = [
 printWidth = 160
 
 [toml]
+configFile = "tombi.toml"
