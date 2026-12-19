@@ -670,6 +670,26 @@ async function pushedCommits(github, pull, payload) {
 	return commits.filter(commit => added.has(commit.sha));
 }
 
+// GitHub gives a fork pull request a read-only token, so Comment Cop reports through annotations.
+/** @param {RunArguments['core']} core @param {Group[]} groups @param {ProseFinding[]} prose */
+function annotateFindings(core, groups, prose) {
+	for (const group of groups) {
+		core.warning(`Flagged for: ${group.reasons.join(', ')}.`, {
+			title: 'Comment Cop',
+			file: group.path,
+			startLine: group.start,
+			endLine: group.end,
+		});
+	}
+	for (const finding of prose) {
+		core.error(`${finding.label}, flagged for: ${finding.reasons.join(', ')}.`, { title: 'Comment Cop' });
+	}
+	if (prose.length > 0) {
+		core.setFailed(`Comment Cop: ${prose.length} finding(s) in the commit messages or the description.`);
+	}
+	core.info(`Comment Cop: ${groups.length} annotated, ${prose.length} in commit messages and the description.`);
+}
+
 /** @param {RunArguments} args @param {Sleep} [sleep] */
 export default async function run({ github, context, core }, sleep = delay) {
 	const pullRequest = context.payload.pull_request;
@@ -733,6 +753,10 @@ export default async function run({ github, context, core }, sleep = delay) {
 		),
 		...proseFindings('pull request description', pullRequest.body ?? ''),
 	];
+	if (pullRequest.head.repo?.full_name !== `${owner}/${repo}`) {
+		annotateFindings(core, groups, prose);
+		return;
+	}
 	const reviews = await github.paginate(github.rest.pulls.listReviews, {
 		owner,
 		repo,

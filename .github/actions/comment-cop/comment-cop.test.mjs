@@ -407,6 +407,7 @@ function reviewHarness(
 	const warning = mock.fn();
 	const info = mock.fn();
 	const setFailed = mock.fn();
+	const error = mock.fn();
 	const state = { headRefOid: 'a'.repeat(40) };
 	const graphql = mock.fn(async (/** @type {string} */ _query) => ({
 		repository: {
@@ -449,12 +450,12 @@ function reviewHarness(
 				pull_request: {
 					number: 42,
 					base: { sha: 'd'.repeat(40) },
-					head: { sha: 'a'.repeat(40) },
+					head: { sha: 'a'.repeat(40), repo: { full_name: 'owner/repo' } },
 					body: 'Plain description.',
 				},
 			},
 		},
-		core: { warning, info, setFailed },
+		core: { warning, info, setFailed, error },
 	};
 	return {
 		args: /** @type {Parameters<typeof run>[0]} */ (/** @type {unknown} */ (args)),
@@ -468,6 +469,7 @@ function reviewHarness(
 		warning,
 		info,
 		setFailed,
+		error,
 		graphql,
 		sleep,
 	};
@@ -590,6 +592,34 @@ test('a pull request opened by a bot passes without a scan', async () => {
 	Object.assign(person.args.context.payload.pull_request, { user: { login: 'someone', type: 'User' } });
 	await run(person.args, person.sleep);
 	assert.equal(requestedChanges(person).length, 1);
+});
+
+test('a fork pull request reports findings as annotations', async () => {
+	const h = reviewHarness([], [], reviewFiles, [flaggedCommit]);
+	Object.assign(h.args.context.payload.pull_request.head, { repo: { full_name: 'contributor/repo' } });
+	await run(h.args, h.sleep);
+	assert.equal(h.createReview.mock.callCount(), 0);
+	assert.equal(h.dismissReview.mock.callCount(), 0);
+	const annotated = h.warning.mock.calls.map(call => call.arguments[1]);
+	assert.deepEqual(annotated[0], { title: 'Comment Cop', file: 'docs/first.md', startLine: 1, endLine: 2 });
+	assert.equal(annotated.length, 3);
+	assert.equal(h.error.mock.callCount(), 1);
+	assert.match(
+		h.error.mock.calls[0].arguments[0],
+		/^Commit https:\/\/github\.com\/owner\/repo\/commit\/b{40}, flagged for: /,
+	);
+	assert.deepEqual(h.setFailed.mock.calls[0].arguments, [
+		'Comment Cop: 1 finding(s) in the commit messages or the description.',
+	]);
+
+	const clean = reviewHarness([], [], [], [cleanCommit]);
+	clean.args.context.payload.pull_request.head.repo = null;
+	await run(clean.args, clean.sleep);
+	assert.equal(clean.createReview.mock.callCount(), 0);
+	assert.equal(clean.setFailed.mock.callCount(), 0);
+	assert.deepEqual(clean.info.mock.calls.at(-1)?.arguments, [
+		'Comment Cop: 0 annotated, 0 in commit messages and the description.',
+	]);
 });
 
 test('opening, reopening and a push without a usable before scan every commit', async () => {
