@@ -85,7 +85,7 @@ func proxyConfigurationError(value config.Config) (string, string) {
 		return "", err.Error()
 	}
 	if !proxyConfigurationsMatch(expected, actual) {
-		return "generated proxy configuration does not match the expected configuration; restart to apply settings", ""
+		return "generated proxy configuration differs from the expected configuration. Restart to apply settings", ""
 	}
 	return "", ""
 }

@@ -59,7 +59,7 @@ func TestProxyInterfaceRegistrationLossNeedsReadableEvidence(t *testing.T) {
 			test.state.Expected = []string{"iptv", "br0", "br2"}
 			err := test.state.Check()
 			if err == nil {
-				t.Fatal("Check passed incomplete evidence")
+				t.Fatal("Check passed an incomplete inspection")
 			}
 			if got := proxyInterfaceRegistrationLost(err); got != test.lost {
 				t.Fatalf("proxyInterfaceRegistrationLost(%v) = %t, want %t", err, got, test.lost)

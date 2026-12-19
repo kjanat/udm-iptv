@@ -326,12 +326,12 @@ func (application *Daemon) monitorProxyInterfacesUntilRegistrationIsLostOrEviden
 			}
 			consecutiveUnreadableSamples++
 			// Exit through ordinary cleanup. systemd restarts the proxy only
-			// after downstream readiness, rather than leaving partial service.
+			// after downstream readiness and ends the partial service.
 			if proxyInterfaceRegistrationLost(err) {
 				return application.proxyInterfaceFailure(sources.config, err)
 			}
 			if consecutiveUnreadableSamples >= unreadableSamplesBeforeFailure {
-				return application.proxyInterfaceFailure(sources.config, fmt.Errorf("proxy interface evidence unreadable in %d consecutive samples: %w", consecutiveUnreadableSamples, err))
+				return application.proxyInterfaceFailure(sources.config, fmt.Errorf("proxy interface tables or configuration unreadable in %d consecutive samples: %w", consecutiveUnreadableSamples, err))
 			}
 		}
 	}

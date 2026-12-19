@@ -295,8 +295,8 @@ func TestProxyInterfaceMonitorFailsWithTheLastCauseWhenEvidenceStaysUnreadable(t
 	if !errors.Is(err, mroute.ErrTableUnreadable) || !strings.Contains(err.Error(), "sample 5 failed") {
 		t.Fatalf("persistent collection failure lost its last cause: %v", err)
 	}
-	if !strings.Contains(output.String(), "Proxy interface registration failed") || !strings.Contains(output.String(), "Kernel multicast interface evidence:") {
-		t.Fatalf("persistent collection failure logged no evidence: %q", output.String())
+	if !strings.Contains(output.String(), "Proxy interface registration failed") || !strings.Contains(output.String(), "Kernel multicast interface ") {
+		t.Fatalf("persistent collection failure logged no kernel multicast tables: %q", output.String())
 	}
 }
 
