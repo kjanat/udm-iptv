@@ -11,8 +11,11 @@ import (
 	"github.com/kjanat/udm-iptv/internal/config"
 )
 
-// healthCheckInterval is how often WaitHealthy samples the service's state.
-const healthCheckInterval = 250 * time.Millisecond
+const (
+	// healthCheckInterval is how often WaitHealthy samples the service's state.
+	healthCheckInterval                                           = 250 * time.Millisecond
+	consecutiveUnreadableProxyInterfaceHealthSamplesBeforeFailure = int(proxyInterfaceTimeout / healthCheckInterval)
+)
 
 var (
 	errUnexpectedServiceState = errors.New("unexpected service state")
@@ -28,7 +31,7 @@ func WaitHealthy(ctx context.Context, configPath string, startup, stable time.Du
 	if err != nil {
 		return fmt.Errorf("load expected proxy configuration: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, startup+stable)
+	ctx, cancel := context.WithTimeout(ctx, startup+stable+proxyInterfaceTimeout)
 	defer cancel()
 	connection, err := systemd.NewSystemConnectionContext(ctx)
 	if err != nil {
@@ -36,7 +39,7 @@ func WaitHealthy(ctx context.Context, configPath string, startup, stable time.Du
 	}
 	defer connection.Close()
 
-	return observeServiceHealth(ctx, startup, stable, healthCheckInterval, func(ctx context.Context) (healthSample, error) {
+	return observeServiceHealth(ctx, startup, stable, healthCheckInterval, consecutiveUnreadableProxyInterfaceHealthSamplesBeforeFailure, func(ctx context.Context) (healthSample, error) {
 		properties, err := connection.GetAllPropertiesContext(ctx, "udm-iptv.service")
 		if err != nil {
 			return healthSample{}, fmt.Errorf("read service state: %w", err)
@@ -85,10 +88,11 @@ func checkedHealthSample(properties map[string]any, state RuntimeState, proxyAli
 	return sample, nil
 }
 
-func observeServiceHealth(ctx context.Context, startup, stable, interval time.Duration, read func(context.Context) (healthSample, error)) error {
+func observeServiceHealth(ctx context.Context, startup, stable, interval time.Duration, unreadableSamplesBeforeFailure int, read func(context.Context) (healthSample, error)) error {
 	deadline := time.Now().Add(startup)
 	var initial healthSample
 	var readyAt time.Time
+	unreadable := consecutiveUnreadableProxyInterfaceEvidenceStreak{samplesBeforeFailure: unreadableSamplesBeforeFailure}
 	for {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("wait for the service to become healthy: %w", err)
@@ -99,7 +103,7 @@ func observeServiceHealth(ctx context.Context, startup, stable, interval time.Du
 		}
 		switch {
 		case !readyAt.IsZero():
-			if settled, verdict := stillHealthy(current, initial, err, time.Since(readyAt), stable); settled {
+			if settled, verdict := stillHealthy(current, initial, err, time.Since(readyAt), stable, &unreadable); settled {
 				return verdict
 			}
 		case err == nil:
@@ -114,12 +118,15 @@ func observeServiceHealth(ctx context.Context, startup, stable, interval time.Du
 }
 
 // stillHealthy reports whether an observation settles the check, and how.
-func stillHealthy(current, initial healthSample, err error, observed, stable time.Duration) (bool, error) {
+func stillHealthy(current, initial healthSample, err error, observed, stable time.Duration, unreadable *consecutiveUnreadableProxyInterfaceEvidenceStreak) (bool, error) {
+	unreadableWithinBound, failure := unreadable.observeSampleReportingUnreadableWithinBoundOrFailure(err)
 	switch {
-	case err != nil:
-		return true, fmt.Errorf("service did not remain healthy: %w", err)
+	case failure != nil:
+		return true, fmt.Errorf("service did not remain healthy: %w", failure)
 	case current != initial:
 		return true, errServiceRestarted
+	case unreadableWithinBound:
+		return false, nil
 	case observed >= stable:
 		return true, nil
 	}
@@ -132,7 +139,11 @@ func healthInterval(interval time.Duration, readyAt, deadline time.Time, stable 
 		return min(interval, max(0, time.Until(deadline)))
 	}
 
-	return min(interval, max(0, stable-time.Since(readyAt)))
+	if remaining := stable - time.Since(readyAt); remaining > 0 {
+		return min(interval, remaining)
+	}
+
+	return interval
 }
 
 func waitOrCancel(ctx context.Context, wait time.Duration) error {

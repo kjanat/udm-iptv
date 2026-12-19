@@ -75,6 +75,32 @@ func proxyInterfaceRegistrationLost(err error) bool {
 	return errors.Is(err, mroute.ErrInterfaceNotRegistered) || errors.Is(err, errProxyConfiguration)
 }
 
+func proxyInterfaceEvidenceUnreadable(err error) bool {
+	return !proxyInterfaceRegistrationLost(err) && (errors.Is(err, mroute.ErrTableUnreadable) || errors.Is(err, errProxyConfigurationUnreadable))
+}
+
+type consecutiveUnreadableProxyInterfaceEvidenceStreak struct {
+	samplesBeforeFailure int
+	samples              int
+}
+
+func (streak *consecutiveUnreadableProxyInterfaceEvidenceStreak) observeSampleReportingUnreadableWithinBoundOrFailure(err error) (bool, error) {
+	if err == nil {
+		streak.samples = 0
+
+		return false, nil
+	}
+	if !proxyInterfaceEvidenceUnreadable(err) {
+		return false, err
+	}
+	streak.samples++
+	if streak.samples >= streak.samplesBeforeFailure {
+		return false, fmt.Errorf("proxy interface tables or configuration unreadable in %d consecutive samples: %w", streak.samples, err)
+	}
+
+	return true, nil
+}
+
 func proxyConfigurationError(value config.Config) (string, string) {
 	expected, err := renderProxyConfig(value)
 	if err != nil {

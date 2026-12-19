@@ -64,7 +64,17 @@ func TestProxyInterfaceRegistrationLossNeedsReadableEvidence(t *testing.T) {
 			if got := proxyInterfaceRegistrationLost(err); got != test.lost {
 				t.Fatalf("proxyInterfaceRegistrationLost(%v) = %t, want %t", err, got, test.lost)
 			}
+			if got := proxyInterfaceEvidenceUnreadable(err); got == test.lost {
+				t.Fatalf("proxyInterfaceEvidenceUnreadable(%v) = %t, want %t", err, got, !test.lost)
+			}
 		})
+	}
+}
+
+func TestProxyInterfaceEvidenceUnreadableExcludesFailuresOutsideTheProxyInterfaceInspection(t *testing.T) {
+	t.Parallel()
+	if proxyInterfaceEvidenceUnreadable(errDBusUnavailable) {
+		t.Fatalf("%v counted as unreadable proxy interface evidence", errDBusUnavailable)
 	}
 }
 

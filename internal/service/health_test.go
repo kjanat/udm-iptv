@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kjanat/udm-iptv/internal/mroute"
 )
 
 var (
@@ -100,7 +102,7 @@ func TestHealthRechecksBeforeSuccess(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
-			err := observeServiceHealth(context.Background(), time.Second, 0, time.Millisecond, func(context.Context) (healthSample, error) {
+			err := observeServiceHealth(context.Background(), time.Second, 0, time.Millisecond, consecutiveUnreadableProxyInterfaceHealthSamplesBeforeFailure, func(context.Context) (healthSample, error) {
 				calls++
 				if calls == 1 {
 					return checkedHealthSample(healthyProperties(), RuntimeState{ProxyPID: 101}, true)
@@ -123,7 +125,7 @@ func TestHealthWaitsForStartupAndObservation(t *testing.T) {
 	calls := 0
 	start := time.Now()
 	stable := 5 * time.Millisecond
-	err := observeServiceHealth(context.Background(), time.Second, stable, time.Millisecond, func(context.Context) (healthSample, error) {
+	err := observeServiceHealth(context.Background(), time.Second, stable, time.Millisecond, consecutiveUnreadableProxyInterfaceHealthSamplesBeforeFailure, func(context.Context) (healthSample, error) {
 		calls++
 		if calls == 1 {
 			return healthSample{}, errStartWaiting
@@ -138,7 +140,7 @@ func TestHealthWaitsForStartupAndObservation(t *testing.T) {
 
 func TestHealthTimeoutIncludesReason(t *testing.T) {
 	t.Parallel()
-	err := observeServiceHealth(context.Background(), 0, 0, time.Millisecond, func(context.Context) (healthSample, error) {
+	err := observeServiceHealth(context.Background(), 0, 0, time.Millisecond, consecutiveUnreadableProxyInterfaceHealthSamplesBeforeFailure, func(context.Context) (healthSample, error) {
 		return healthSample{}, errServiceMasked
 	})
 	if err == nil || !strings.Contains(err.Error(), "masked") {
@@ -146,12 +148,143 @@ func TestHealthTimeoutIncludesReason(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = observeServiceHealth(ctx, time.Second, time.Second, time.Millisecond, func(context.Context) (healthSample, error) {
+	err = observeServiceHealth(ctx, time.Second, time.Second, time.Millisecond, consecutiveUnreadableProxyInterfaceHealthSamplesBeforeFailure, func(context.Context) (healthSample, error) {
 		t.Fatal("read after cancellation")
 
 		return healthSample{}, nil
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation lost: %v", err)
+	}
+}
+
+func healthySampleWithProxyInterfaceEvidence(evidence error) (healthSample, error) {
+	sample, err := checkedHealthSample(healthyProperties(), RuntimeState{ProxyPID: 101}, true)
+	if err != nil {
+		return sample, err
+	}
+
+	return sample, evidence
+}
+
+func TestHealthOutlivesUnreadableProxyInterfaceSamplesShorterThanTheBound(t *testing.T) {
+	t.Parallel()
+	for name, unreadable := range map[string]func(call int) bool{
+		"one unreadable sample inside the stability window": func(call int) bool { return call == 2 },
+		"unreadable streaks between readable samples":       func(call int) bool { return call > 1 && call%5 != 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			err := observeServiceHealth(t.Context(), time.Second, 20*time.Millisecond, time.Millisecond, 5, func(context.Context) (healthSample, error) {
+				calls++
+				if unreadable(calls) {
+					return healthySampleWithProxyInterfaceEvidence(unreadableProxyInterfaceSample(calls))
+				}
+
+				return healthySampleWithProxyInterfaceEvidence(nil)
+			})
+			if err != nil {
+				t.Fatalf("unreadable samples shorter than the bound failed health after %d reads: %v", calls, err)
+			}
+		})
+	}
+}
+
+func TestHealthFailsWithTheLastCauseWhenProxyInterfaceEvidenceStaysUnreadable(t *testing.T) {
+	t.Parallel()
+	for name, stable := range map[string]time.Duration{
+		"inside the stability window":     time.Minute,
+		"after the stability window ends": 0,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			err := observeServiceHealth(t.Context(), time.Second, stable, time.Millisecond, 5, func(context.Context) (healthSample, error) {
+				calls++
+				if calls == 1 {
+					return healthySampleWithProxyInterfaceEvidence(nil)
+				}
+
+				return healthySampleWithProxyInterfaceEvidence(unreadableProxyInterfaceSample(calls))
+			})
+			if calls != 6 {
+				t.Fatalf("health failed after %d reads, want 1 ready and 5 unreadable: %v", calls, err)
+			}
+			if !errors.Is(err, mroute.ErrTableUnreadable) || !strings.Contains(err.Error(), "sample 6 failed") {
+				t.Fatalf("persistent unreadable evidence lost its last cause: %v", err)
+			}
+		})
+	}
+}
+
+func TestHealthFailsAtOnceWhenProxyInterfaceRegistrationIsLostInsideTheStabilityWindow(t *testing.T) {
+	t.Parallel()
+	complete := mroute.Interfaces{Names: []string{"br0", "br2", "iptv"}}
+	for name, test := range map[string]struct {
+		state ProxyInterfaces
+		want  string
+	}{
+		"interface gone": {ProxyInterfaces{IPv4: mroute.Interfaces{Names: []string{"br0", "iptv"}}}, "br2"},
+		"IPv6 interface gone beside an unreadable IPv4 table": {
+			ProxyInterfaces{IPv4: mroute.Interfaces{Error: "read net/ip_mr_vif: busy"}, IPv6: &mroute.Interfaces{Names: []string{"iptv"}}},
+			"IPv6: multicast interface not registered: br0, br2",
+		},
+		"running configuration differs": {ProxyInterfaces{IPv4: complete, ConfigError: "restart to apply settings"}, "restart to apply settings"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test.state.Expected = []string{"iptv", "br0", "br2"}
+			calls := 0
+			err := observeServiceHealth(t.Context(), time.Second, time.Minute, time.Millisecond, 5, func(context.Context) (healthSample, error) {
+				calls++
+				if calls == 1 {
+					return healthySampleWithProxyInterfaceEvidence(nil)
+				}
+
+				return healthySampleWithProxyInterfaceEvidence(test.state.Check())
+			})
+			if calls != 2 || err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("reads=%d error=%v, want an immediate failure naming %q", calls, err, test.want)
+			}
+		})
+	}
+}
+
+func TestHealthRequiresReadableProxyInterfaceEvidenceWhenTheStabilityWindowEnds(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	err := observeServiceHealth(t.Context(), time.Second, 0, time.Millisecond, 5, func(context.Context) (healthSample, error) {
+		calls++
+		if calls > 1 && calls < 5 {
+			return healthySampleWithProxyInterfaceEvidence(unreadableProxyInterfaceSample(calls))
+		}
+
+		return healthySampleWithProxyInterfaceEvidence(nil)
+	})
+	if err != nil || calls != 5 {
+		t.Fatalf("health settled after %d reads with %v, want success at the first readable read after the window", calls, err)
+	}
+}
+
+func TestHealthReportsARestartBesideUnreadableProxyInterfaceEvidence(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	err := observeServiceHealth(t.Context(), time.Second, time.Minute, time.Millisecond, 5, func(context.Context) (healthSample, error) {
+		calls++
+		if calls == 1 {
+			return healthySampleWithProxyInterfaceEvidence(nil)
+		}
+		properties := healthyProperties()
+		properties["MainPID"] = uint32(200)
+		sample, err := checkedHealthSample(properties, RuntimeState{ProxyPID: 101}, true)
+		if err != nil {
+			return sample, err
+		}
+
+		return sample, unreadableProxyInterfaceSample(calls)
+	})
+	if calls != 2 || !errors.Is(err, errServiceRestarted) {
+		t.Fatalf("reads=%d error=%v, want an immediate restart failure", calls, err)
 	}
 }

@@ -233,7 +233,7 @@ func assertVendorPartialRejected(t *testing.T, value config.Config, proxy *exec.
 		t.Fatalf("proxy did not stay alive: %v", err)
 	}
 	// A live process must not pass activation solely because one LAN works.
-	if err := observeServiceHealth(t.Context(), time.Millisecond, time.Millisecond, time.Millisecond, func(_ context.Context) (healthSample, error) {
+	if err := observeServiceHealth(t.Context(), time.Millisecond, time.Millisecond, time.Millisecond, consecutiveUnreadableProxyInterfaceHealthSamplesBeforeFailure, func(_ context.Context) (healthSample, error) {
 		sample, err := checkedHealthSample(healthyProperties(), RuntimeState{ProxyPID: proxy.Process.Pid}, true)
 		return sample, errors.Join(err, InspectProxyInterfaces(value).Check())
 	}); err == nil {
