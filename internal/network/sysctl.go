@@ -1,13 +1,16 @@
 package network
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/config"
+	"github.com/kjanat/udm-iptv/internal/filemode"
 )
 
 // sysctlRoot is the per-interface IPv6 knob directory.
@@ -20,29 +23,89 @@ const acceptRAWhileForwarding = "2"
 type Restore func() error
 
 // EnableIPv6Multicast prepares the interfaces MLD needs and returns the
-// function that puts their previous values back.
-func EnableIPv6Multicast(value config.Config) (Restore, error) {
-	if value.Proxy.MLDVersion == 0 {
-		return func() error { return nil }, nil
+// function that puts back the values the knobs held before the first run.
+func EnableIPv6Multicast(value config.Config, sysctlBaselinePath string) (Restore, error) {
+	knobs := map[string]string{}
+	if value.Proxy.MLDVersion != 0 {
+		knobs = ipv6Knobs(value)
 	}
-	previous := map[string]string{}
-	restore := func() error {
-		var joined error
-		for path, was := range previous {
-			joined = errors.Join(joined, writeSysctl(path, was))
-		}
 
-		return joined
+	return enableKnobsWithPersistedBaseline(knobs, sysctlBaselinePath)
+}
+
+func enableKnobsWithPersistedBaseline(knobs map[string]string, sysctlBaselinePath string) (Restore, error) {
+	baseline, err := loadSysctlBaseline(sysctlBaselinePath)
+	if err != nil {
+		return func() error { return nil }, err
 	}
-	for path, want := range ipv6Knobs(value) {
-		was, err := setSysctl(path, want)
+	restore := func() error { return restoreSysctlBaseline(sysctlBaselinePath, baseline) }
+	baselineGrew := false
+	for path := range knobs {
+		if _, known := baseline[path]; known {
+			continue
+		}
+		was, err := readSysctl(path)
 		if err != nil {
 			return restore, err
 		}
-		previous[path] = was
+		baseline[path] = was
+		baselineGrew = true
+	}
+	if baselineGrew {
+		if err := saveSysctlBaseline(sysctlBaselinePath, baseline); err != nil {
+			return restore, err
+		}
+	}
+	for path, want := range knobs {
+		if err := setSysctl(path, want); err != nil {
+			return restore, err
+		}
 	}
 
 	return restore, nil
+}
+
+func loadSysctlBaseline(sysctlBaselinePath string) (map[string]string, error) {
+	baseline := map[string]string{}
+	data, err := os.ReadFile(sysctlBaselinePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return baseline, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the IPv6 sysctl baseline file: %w", err)
+	}
+	if err := json.Unmarshal(data, &baseline); err != nil {
+		return nil, fmt.Errorf("parse the IPv6 sysctl baseline file %s: %w", sysctlBaselinePath, err)
+	}
+
+	return baseline, nil
+}
+
+func saveSysctlBaseline(sysctlBaselinePath string, baseline map[string]string) error {
+	data, err := json.Marshal(baseline)
+	if err != nil {
+		return fmt.Errorf("encode the IPv6 sysctl baseline file: %w", err)
+	}
+	if err := atomicfile.Write(sysctlBaselinePath, data, filemode.PrivateFile); err != nil {
+		return fmt.Errorf("write the IPv6 sysctl baseline file: %w", err)
+	}
+
+	return nil
+}
+
+func restoreSysctlBaseline(sysctlBaselinePath string, baseline map[string]string) error {
+	var joined error
+	for path, was := range baseline {
+		joined = errors.Join(joined, writeSysctl(path, was))
+	}
+	if joined != nil {
+		return joined
+	}
+	if err := os.Remove(sysctlBaselinePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the IPv6 sysctl baseline file: %w", err)
+	}
+
+	return nil
 }
 
 // ipv6Knobs maps each knob MLD needs to the value it needs.
@@ -75,16 +138,16 @@ func IPv6MulticastState(value config.Config) map[string]string {
 	return state
 }
 
-func setSysctl(path, want string) (string, error) {
+func setSysctl(path, want string) error {
 	was, err := readSysctl(path)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if was == want {
-		return was, nil
+		return nil
 	}
 
-	return was, writeSysctl(path, want)
+	return writeSysctl(path, want)
 }
 
 func readSysctl(path string) (string, error) {

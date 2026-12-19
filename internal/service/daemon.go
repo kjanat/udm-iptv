@@ -44,6 +44,8 @@ type Daemon struct {
 const (
 	runtimeStatePath = "/run/udm-iptv/state.json"
 	proxyConfigPath  = "/run/udm-iptv/proxy.conf"
+	// The kernel resets the IPv6 sysctl knobs at boot, and the runtimeDir tmpfs drops this file with them.
+	ipv6SysctlBaselineFile = "ipv6-sysctl-baseline.json"
 )
 
 const (
@@ -91,7 +93,7 @@ func (application *Daemon) Run(parent context.Context) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, releaseNetwork()) }()
-	restoreIPv6, err := network.EnableIPv6Multicast(value)
+	restoreIPv6, err := network.EnableIPv6Multicast(value, filepath.Join(runtimeDir, ipv6SysctlBaselineFile))
 	defer func() { result = errors.Join(result, restoreIPv6()) }()
 	if err != nil {
 		return fmt.Errorf("prepare IPv6 multicast: %w", err)
