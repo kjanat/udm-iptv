@@ -14,17 +14,22 @@ import (
 	"github.com/kjanat/udm-iptv/internal/network"
 )
 
-const proxyInterfaceTimeout = 5 * time.Second
+const (
+	proxyInterfaceTimeout                                   = 5 * time.Second
+	proxyInterfaceMonitorInterval                           = time.Second
+	consecutiveUnreadableProxyInterfaceSamplesBeforeFailure = int(proxyInterfaceTimeout / proxyInterfaceMonitorInterval)
+)
 
 var errDownstreamNotReady = errors.New("downstream is not ready")
 
 // ProxyInterfaces records actual kernel registration, not just the generated
 // config or process liveness. Raw tables are retained for diagnostic evidence.
 type ProxyInterfaces struct {
-	ConfigError string             `json:"configError,omitempty"`
-	Expected    []string           `json:"expected"`
-	IPv4        mroute.Interfaces  `json:"ipv4"`
-	IPv6        *mroute.Interfaces `json:"ipv6,omitempty"`
+	ConfigError      string             `json:"configError,omitempty"`
+	ConfigUnreadable string             `json:"configUnreadable,omitempty"`
+	Expected         []string           `json:"expected"`
+	IPv4             mroute.Interfaces  `json:"ipv4"`
+	IPv6             *mroute.Interfaces `json:"ipv6,omitempty"`
 }
 
 // InspectProxyInterfaces observes every configured multicast interface.
@@ -33,7 +38,7 @@ func InspectProxyInterfaces(value config.Config) ProxyInterfaces {
 		Expected: append([]string{network.Target(value)}, value.LAN.Interfaces...),
 		IPv4:     mroute.ReadInterfaces(false),
 	}
-	result.ConfigError = proxyConfigurationError(value)
+	result.ConfigError, result.ConfigUnreadable = proxyConfigurationError(value)
 	if value.Proxy.MLDVersion != 0 {
 		table := mroute.ReadInterfaces(true)
 		result.IPv6 = &table
@@ -55,24 +60,34 @@ func (state ProxyInterfaces) Check() error {
 	if state.ConfigError != "" {
 		err = errors.Join(err, fmt.Errorf("%w: %s", errProxyConfiguration, state.ConfigError))
 	}
+	if state.ConfigUnreadable != "" {
+		err = errors.Join(err, fmt.Errorf("%w: %s", errProxyConfigurationUnreadable, state.ConfigUnreadable))
+	}
 	return err
 }
 
-var errProxyConfiguration = errors.New("running proxy configuration differs from saved settings")
+var (
+	errProxyConfiguration           = errors.New("running proxy configuration differs from saved settings")
+	errProxyConfigurationUnreadable = errors.New("compare the running proxy configuration")
+)
 
-func proxyConfigurationError(value config.Config) string {
+func proxyInterfaceRegistrationLost(err error) bool {
+	return errors.Is(err, mroute.ErrInterfaceNotRegistered) || errors.Is(err, errProxyConfiguration)
+}
+
+func proxyConfigurationError(value config.Config) (string, string) {
 	expected, err := renderProxyConfig(value)
 	if err != nil {
-		return err.Error()
+		return "", err.Error()
 	}
 	actual, err := ReadProxyConfig()
 	if err != nil {
-		return err.Error()
+		return "", err.Error()
 	}
 	if !proxyConfigurationsMatch(expected, actual) {
-		return "generated proxy configuration does not match the expected configuration; restart to apply settings"
+		return "generated proxy configuration does not match the expected configuration; restart to apply settings", ""
 	}
-	return ""
+	return "", ""
 }
 
 // renderIGMPProxyConfig disables every other interface present when it runs.

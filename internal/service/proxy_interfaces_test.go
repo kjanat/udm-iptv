@@ -38,6 +38,36 @@ func TestProxyHealthRequiresEveryInterfaceAndFamily(t *testing.T) {
 	}
 }
 
+func TestProxyInterfaceRegistrationLossNeedsReadableEvidence(t *testing.T) {
+	t.Parallel()
+	complete := mroute.Interfaces{Names: []string{"iptv", "br0", "br2"}}
+	for _, test := range []struct {
+		name  string
+		state ProxyInterfaces
+		lost  bool
+	}{
+		{"IPv4 interface missing", ProxyInterfaces{IPv4: mroute.Interfaces{Names: []string{"iptv", "br0"}}}, true},
+		{"IPv6 interface missing", ProxyInterfaces{IPv4: complete, IPv6: &mroute.Interfaces{Names: []string{"iptv"}}}, true},
+		{"running configuration differs", ProxyInterfaces{IPv4: complete, ConfigError: "restart to apply settings"}, true},
+		{"IPv4 table unreadable", ProxyInterfaces{IPv4: mroute.Interfaces{Error: "read net/ip_mr_vif: permission denied"}}, false},
+		{"IPv6 table unreadable", ProxyInterfaces{IPv4: complete, IPv6: &mroute.Interfaces{Error: "read net/ip6_mr_vif: header"}}, false},
+		{"running configuration unreadable", ProxyInterfaces{IPv4: complete, ConfigUnreadable: "read /run/udm-iptv/proxy.conf: no such file or directory"}, false},
+		{"unreadable table beside a missing interface", ProxyInterfaces{IPv4: mroute.Interfaces{Error: "busy"}, IPv6: &mroute.Interfaces{Names: []string{"iptv"}}}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			test.state.Expected = []string{"iptv", "br0", "br2"}
+			err := test.state.Check()
+			if err == nil {
+				t.Fatal("Check passed incomplete evidence")
+			}
+			if got := proxyInterfaceRegistrationLost(err); got != test.lost {
+				t.Fatalf("proxyInterfaceRegistrationLost(%v) = %t, want %t", err, got, test.lost)
+			}
+		})
+	}
+}
+
 func TestDownstreamRequiresUpAndIPv4(t *testing.T) {
 	for _, test := range []struct {
 		name      string

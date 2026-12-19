@@ -296,8 +296,15 @@ func (application *Daemon) waitForProxyInterfaceRegistrationOrSupervisedFailure(
 }
 
 func (application *Daemon) monitorProxy(ctx context.Context, sources supervised) error {
-	ticker := time.NewTicker(time.Second)
+	return application.monitorProxyInterfacesUntilRegistrationIsLostOrEvidenceStaysUnreadable(ctx, sources, proxyInterfaceMonitorInterval, consecutiveUnreadableProxyInterfaceSamplesBeforeFailure, func() error {
+		return InspectProxyInterfaces(sources.config).Check()
+	})
+}
+
+func (application *Daemon) monitorProxyInterfacesUntilRegistrationIsLostOrEvidenceStaysUnreadable(ctx context.Context, sources supervised, interval time.Duration, unreadableSamplesBeforeFailure int, check func() error) error {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	consecutiveUnreadableSamples := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -311,10 +318,20 @@ func (application *Daemon) monitorProxy(ctx context.Context, sources supervised)
 		case cause := <-sources.network:
 			return networkFailed(ctx, cause)
 		case <-ticker.C:
-			if err := InspectProxyInterfaces(sources.config).Check(); err != nil {
-				// Exit through ordinary cleanup. systemd restarts the proxy only
-				// after downstream readiness, rather than leaving partial service.
+			err := check()
+			if err == nil {
+				consecutiveUnreadableSamples = 0
+
+				continue
+			}
+			consecutiveUnreadableSamples++
+			// Exit through ordinary cleanup. systemd restarts the proxy only
+			// after downstream readiness, rather than leaving partial service.
+			if proxyInterfaceRegistrationLost(err) {
 				return application.proxyInterfaceFailure(sources.config, err)
+			}
+			if consecutiveUnreadableSamples >= unreadableSamplesBeforeFailure {
+				return application.proxyInterfaceFailure(sources.config, fmt.Errorf("proxy interface evidence unreadable in %d consecutive samples: %w", consecutiveUnreadableSamples, err))
 			}
 		}
 	}

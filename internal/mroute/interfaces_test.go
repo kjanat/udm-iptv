@@ -1,6 +1,7 @@
 package mroute
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -51,8 +52,14 @@ func TestInterfaceRegistrationEvidence(t *testing.T) {
 			}
 		})
 	}
-	if err := readInterfaces(fstest.MapFS{}, "missing").Check([]string{"br0"}); err == nil {
-		t.Fatal("unreadable table passed")
+}
+
+func TestInterfaceCheckSeparatesUnreadableTablesFromMissingInterfaces(t *testing.T) {
+	if err := readInterfaces(fstest.MapFS{}, "missing").Check([]string{"br0"}); !errors.Is(err, ErrTableUnreadable) || errors.Is(err, ErrInterfaceNotRegistered) {
+		t.Fatalf("unreadable table: %v", err)
+	}
+	if err := readInterfaces(fstest.MapFS{"vif": {Data: []byte("Interface\n")}}, "vif").Check([]string{"br0"}); !errors.Is(err, ErrInterfaceNotRegistered) || errors.Is(err, ErrTableUnreadable) {
+		t.Fatalf("readable table without br0: %v", err)
 	}
 }
 

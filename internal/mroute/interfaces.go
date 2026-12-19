@@ -10,7 +10,12 @@ import (
 	"strings"
 )
 
-var errMissingInterface = errors.New("multicast interface not registered")
+var (
+	// ErrInterfaceNotRegistered marks a readable table without a wanted interface.
+	ErrInterfaceNotRegistered = errors.New("multicast interface not registered")
+	// ErrTableUnreadable marks a table that failed to read or decode.
+	ErrTableUnreadable = errors.New("multicast interface table unreadable")
+)
 
 // Interfaces preserves the kernel table as well as its decoded interface names.
 // Registration is independent of whether any receiver is currently watching.
@@ -66,7 +71,7 @@ func readInterfaces(system fs.FS, name string) Interfaces {
 // Check requires every requested interface, not active forwarding entries.
 func (table Interfaces) Check(wanted []string) error {
 	if table.Error != "" {
-		return fmt.Errorf("%w: %s", errMissingInterface, table.Error)
+		return fmt.Errorf("%w: %s", ErrTableUnreadable, table.Error)
 	}
 	var missing []string
 	for _, name := range wanted {
@@ -75,7 +80,7 @@ func (table Interfaces) Check(wanted []string) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("%w: %s", errMissingInterface, strings.Join(missing, ", "))
+		return fmt.Errorf("%w: %s", ErrInterfaceNotRegistered, strings.Join(missing, ", "))
 	}
 	return nil
 }

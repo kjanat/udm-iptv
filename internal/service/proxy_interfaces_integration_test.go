@@ -91,16 +91,28 @@ func TestProxyIGMPProxyConfigurationFollowsSettingsOnly(t *testing.T) {
 	if err := writeProxyConfig(value); err != nil {
 		t.Fatal(err)
 	}
-	if got := proxyConfigurationError(value); got != "" {
-		t.Fatalf("fresh configuration: %s", got)
+	if differs, unreadable := proxyConfigurationError(value); differs != "" || unreadable != "" {
+		t.Fatalf("fresh configuration: differs=%q unreadable=%q", differs, unreadable)
 	}
 	createRegistrationInterface(t, "wg0")
-	if got := proxyConfigurationError(value); got != "" {
-		t.Fatalf("an unrelated interface changed the comparison: %s", got)
+	if differs, unreadable := proxyConfigurationError(value); differs != "" || unreadable != "" {
+		t.Fatalf("an unrelated interface changed the comparison: differs=%q unreadable=%q", differs, unreadable)
 	}
 	value.LAN.Interfaces = []string{"br0", "br2"}
-	if proxyConfigurationError(value) == "" {
-		t.Fatal("a new downstream matched the running configuration")
+	if differs, unreadable := proxyConfigurationError(value); differs == "" || unreadable != "" {
+		t.Fatalf("a new downstream matched the running configuration: differs=%q unreadable=%q", differs, unreadable)
+	}
+}
+
+func TestProxyConfigurationMissingFromRunIsUnreadableEvidence(t *testing.T) {
+	enterPrivateRuntime(t)
+	state := InspectProxyInterfaces(configtest.KPN())
+	if state.ConfigError != "" || !strings.Contains(state.ConfigUnreadable, proxyConfigPath) {
+		t.Fatalf("missing %s: differs=%q unreadable=%q", proxyConfigPath, state.ConfigError, state.ConfigUnreadable)
+	}
+	err := state.Check()
+	if !errors.Is(err, errProxyConfigurationUnreadable) || errors.Is(err, errProxyConfiguration) {
+		t.Fatalf("missing %s classified as %v", proxyConfigPath, err)
 	}
 }
 

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"github.com/kjanat/udm-iptv/internal/config"
+	"github.com/kjanat/udm-iptv/internal/mroute"
 	"github.com/kjanat/udm-iptv/internal/network"
 )
 
@@ -232,6 +234,119 @@ func TestProxyInterfaceWaitOutcomes(t *testing.T) {
 			t.Fatalf("stop during the wait reported %v, logged %q", err, output.String())
 		}
 	})
+}
+
+func monitoredProxyInterfaceSources() supervised {
+	return supervised{config: unregisteredProxyInterfaceConfiguration(), proxy: &managedProcess{done: make(chan struct{})}}
+}
+
+func unreadableProxyInterfaceSample(sample int) error {
+	return ProxyInterfaces{
+		Expected: []string{"iptv", "br0"},
+		IPv4:     mroute.Interfaces{Error: fmt.Sprintf("read net/ip_mr_vif: sample %d failed", sample)},
+	}.Check()
+}
+
+func TestProxyInterfaceMonitorOutlivesUnreadableSamplesShorterThanTheBound(t *testing.T) {
+	t.Parallel()
+	for name, unreadable := range map[string]func(sample int) bool{
+		"one unreadable sample":                   func(sample int) bool { return sample == 1 },
+		"unreadable streaks between good samples": func(sample int) bool { return sample%5 != 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var output strings.Builder
+			samples := 0
+			err := (&Daemon{Err: &output}).monitorProxyInterfacesUntilRegistrationIsLostOrEvidenceStaysUnreadable(ctx, monitoredProxyInterfaceSources(), time.Millisecond, 5, func() error {
+				samples++
+				if samples == 20 {
+					cancel()
+				}
+				if unreadable(samples) {
+					return unreadableProxyInterfaceSample(samples)
+				}
+
+				return nil
+			})
+			if err != nil || samples < 20 {
+				t.Fatalf("monitor ended after %d samples: %v", samples, err)
+			}
+			if output.Len() != 0 {
+				t.Fatalf("monitor reported a failure: %q", output.String())
+			}
+		})
+	}
+}
+
+func TestProxyInterfaceMonitorFailsWithTheLastCauseWhenEvidenceStaysUnreadable(t *testing.T) {
+	t.Parallel()
+	var output strings.Builder
+	samples := 0
+	err := (&Daemon{Err: &output}).monitorProxyInterfacesUntilRegistrationIsLostOrEvidenceStaysUnreadable(t.Context(), monitoredProxyInterfaceSources(), time.Millisecond, 5, func() error {
+		samples++
+
+		return unreadableProxyInterfaceSample(samples)
+	})
+	if samples != 5 {
+		t.Fatalf("monitor failed after %d unreadable samples, want 5: %v", samples, err)
+	}
+	if !errors.Is(err, mroute.ErrTableUnreadable) || !strings.Contains(err.Error(), "sample 5 failed") {
+		t.Fatalf("persistent collection failure lost its last cause: %v", err)
+	}
+	if !strings.Contains(output.String(), "Proxy interface registration failed") || !strings.Contains(output.String(), "Kernel multicast interface evidence:") {
+		t.Fatalf("persistent collection failure logged no evidence: %q", output.String())
+	}
+}
+
+func TestProxyInterfaceMonitorFailsAtOnceWhenRegistrationIsLost(t *testing.T) {
+	t.Parallel()
+	complete := mroute.Interfaces{Names: []string{"br0", "br2", "iptv"}}
+	for name, test := range map[string]struct {
+		state ProxyInterfaces
+		want  string
+	}{
+		"interface gone": {ProxyInterfaces{IPv4: mroute.Interfaces{Names: []string{"br0", "iptv"}}}, "br2"},
+		"IPv6 interface gone beside an unreadable IPv4 table": {
+			ProxyInterfaces{IPv4: mroute.Interfaces{Error: "read net/ip_mr_vif: busy"}, IPv6: &mroute.Interfaces{Names: []string{"iptv"}}},
+			"IPv6: multicast interface not registered: br0, br2",
+		},
+		"running configuration differs": {ProxyInterfaces{IPv4: complete, ConfigError: "restart to apply settings"}, "restart to apply settings"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test.state.Expected = []string{"iptv", "br0", "br2"}
+			samples := 0
+			err := (&Daemon{}).monitorProxyInterfacesUntilRegistrationIsLostOrEvidenceStaysUnreadable(t.Context(), monitoredProxyInterfaceSources(), time.Millisecond, 5, func() error {
+				samples++
+
+				return test.state.Check()
+			})
+			if samples != 1 || err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("samples=%d error=%v, want an immediate failure naming %q", samples, err, test.want)
+			}
+		})
+	}
+}
+
+func TestProxyInterfaceMonitorStopDuringUnreadableSamplesIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var output strings.Builder
+	samples := 0
+	err := (&Daemon{Err: &output}).monitorProxyInterfacesUntilRegistrationIsLostOrEvidenceStaysUnreadable(ctx, monitoredProxyInterfaceSources(), time.Millisecond, 1<<20, func() error {
+		samples++
+		if samples == 3 {
+			cancel()
+		}
+
+		return unreadableProxyInterfaceSample(samples)
+	})
+	if err != nil || output.Len() != 0 {
+		t.Fatalf("stop after %d unreadable samples reported %v, logged %q", samples, err, output.String())
+	}
 }
 
 func TestProxyArgumentsKeepImproxyBelowPacketTrace(t *testing.T) {
