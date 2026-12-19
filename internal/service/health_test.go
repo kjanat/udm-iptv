@@ -21,18 +21,23 @@ func healthyProperties() map[string]any {
 	}
 }
 
-func TestHealthRequiresEnabledUnmaskedRunningService(t *testing.T) {
+// Enablement decides whether udm-iptv starts at boot. A running service that
+// an administrator disabled, or enabled for this boot only, is healthy.
+func TestHealthRequiresALoadedRunningService(t *testing.T) {
 	t.Parallel()
+	for _, unitFileState := range []any{"disabled", "enabled-runtime", nil} {
+		properties := healthyProperties()
+		properties["UnitFileState"] = unitFileState
+		if _, err := checkedHealthSample(properties, RuntimeState{ProxyPID: 101}, true); err != nil {
+			t.Errorf("rejected running service with UnitFileState=%v: %v", unitFileState, err)
+		}
+	}
 	for _, test := range []struct {
 		field string
 		value any
 	}{
 		{"LoadState", "masked"},
 		{"LoadState", "not-found"},
-		{"UnitFileState", "disabled"},
-		{"UnitFileState", "masked"},
-		{"UnitFileState", "enabled-runtime"},
-		{"UnitFileState", nil},
 		{"ActiveState", "failed"},
 		{"ActiveState", "activating"},
 		{"SubState", "exited"},
@@ -84,7 +89,7 @@ func TestHealthRechecksBeforeSuccess(t *testing.T) {
 	t.Parallel()
 	for _, test := range []healthScenario{
 		{name: "healthy", healthy: true},
-		{name: "disabled", property: "UnitFileState", value: "disabled"},
+		{name: "disabled", property: "UnitFileState", value: "disabled", healthy: true},
 		{name: "masked", property: "LoadState", value: "masked"},
 		{name: "inactive", property: "ActiveState", value: "inactive"},
 		{name: "proxy-exit", proxyExit: true},

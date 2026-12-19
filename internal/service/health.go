@@ -64,7 +64,6 @@ type healthSample struct {
 func checkedHealthSample(properties map[string]any, state RuntimeState, proxyAlive bool) (healthSample, error) {
 	for _, field := range []struct{ name, want string }{
 		{"LoadState", "loaded"},
-		{"UnitFileState", "enabled"},
 		{"ActiveState", "active"},
 		{"SubState", "running"},
 	} {
