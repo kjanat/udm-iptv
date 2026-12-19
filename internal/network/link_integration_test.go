@@ -48,6 +48,9 @@ func mustEnsureLink(t *testing.T, value config.Config) netlink.Link {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !owned(link) {
+		t.Fatalf("EnsureLink returned %s without the ownership marker", link.Attrs().Name)
+	}
 
 	return link
 }

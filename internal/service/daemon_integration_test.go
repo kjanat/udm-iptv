@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -174,6 +175,65 @@ func TestStaticRunTakesOverTheAddressOfAnEarlierBuild(t *testing.T) {
 	waitProxyStarted(t, second)
 	stopStaticDaemon(t, second)
 	assertAddress(t, uplink, "10.20.30.2/24", true)
+}
+
+func TestStaticRunOnItsOwnVLANRetiresStrayAddressesAndStops(t *testing.T) {
+	enterPrivateRuntime(t)
+	addUpLink(t, "wan-test")
+	configPath, stateDir := staticDaemonFixture(t, "10.20.30.2/24")
+	value, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value.WAN.VLAN = config.DefaultKPN().WAN.VLAN
+	if err := config.Save(configPath, value); err != nil {
+		t.Fatal(err)
+	}
+	target := network.Target(value)
+
+	process := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, process)
+	vlan, err := netlink.LinkByName(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAddress(t, vlan, "10.20.30.2/24", true)
+	administratorRoute := onLinkRoute(t, vlan, "203.0.113.0/24")
+	administratorRoute.Protocol = unix.RTPROT_BOOT
+	if err := netlink.RouteAdd(&administratorRoute); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.AddrAdd(vlan, mustAddress(t, "192.0.2.9/24")); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.AddrDel(vlan, mustAddress(t, "10.20.30.2/24")); err != nil {
+		t.Fatal(err)
+	}
+	waitAddresses(t, vlan, []string{"10.20.30.2/24"})
+
+	stopStaticDaemon(t, process)
+	assertReleased(t, target)
+}
+
+func waitAddresses(t *testing.T, link netlink.Link, want []string) {
+	t.Helper()
+	deadline := time.Now().Add(daemonWait)
+	var present []string
+	for time.Now().Before(deadline) {
+		addresses, err := netlink.AddrList(link, netlink.FAMILY_V4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		present = present[:0]
+		for _, address := range addresses {
+			present = append(present, address.IPNet.String())
+		}
+		if slices.Equal(present, want) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("addresses on %s: %v, want %v", link.Attrs().Name, present, want)
 }
 
 // A DHCP deconfig removes the last address of the uplink, and Linux removes

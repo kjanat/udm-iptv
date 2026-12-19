@@ -65,24 +65,53 @@ func EnsureLink(value config.Config) (netlink.Link, error) {
 	return ensureVLAN(value, parent)
 }
 
+type vlanLinkOperations struct {
+	findLinkByName      func(string) (netlink.Link, error)
+	findLinkByIndex     func(int) (netlink.Link, error)
+	addLink             func(netlink.Link) error
+	deleteLink          func(netlink.Link) error
+	setLinkAlias        func(netlink.Link, string) error
+	setLinkHardwareAddr func(netlink.Link, net.HardwareAddr) error
+	setLinkUp           func(netlink.Link) error
+}
+
+func systemVLANLinkOperations() vlanLinkOperations {
+	return vlanLinkOperations{
+		findLinkByName: netlink.LinkByName, findLinkByIndex: netlink.LinkByIndex,
+		addLink: netlink.LinkAdd, deleteLink: netlink.LinkDel,
+		setLinkAlias: netlink.LinkSetAlias, setLinkHardwareAddr: netlink.LinkSetHardwareAddr, setLinkUp: netlink.LinkSetUp,
+	}
+}
+
 func ensureVLAN(value config.Config, parent netlink.Link) (netlink.Link, error) {
-	if err := removeManagedVLAN(value); err != nil {
+	return ensureVLANWithOperations(value, parent, systemVLANLinkOperations())
+}
+
+func ensureVLANWithOperations(value config.Config, parent netlink.Link, ops vlanLinkOperations) (netlink.Link, error) {
+	if err := removeManagedVLAN(value, ops); err != nil {
 		return nil, err
 	}
 	attributes := netlink.NewLinkAttrs()
 	attributes.Name = value.WAN.VLANInterface
 	attributes.ParentIndex = parent.Attrs().Index
 	vlan := &netlink.Vlan{LinkAttrs: attributes, VlanId: value.WAN.VLAN}
-	if err := netlink.LinkAdd(vlan); err != nil {
+	if err := ops.addLink(vlan); err != nil {
 		return nil, fmt.Errorf("create VLAN interface: %w", err)
 	}
-	if err := startVLAN(vlan, value.WAN.VLANMAC); err != nil {
-		_ = netlink.LinkDel(vlan)
+	if err := startVLAN(vlan, value.WAN.VLANMAC, ops); err != nil {
+		_ = ops.deleteLink(vlan)
 
 		return nil, err
 	}
+	// netlink.LinkSetAlias changes the kernel link and leaves the Alias field of its argument empty.
+	created, err := ops.findLinkByIndex(vlan.Attrs().Index)
+	if err != nil {
+		_ = ops.deleteLink(vlan)
 
-	return vlan, nil
+		return nil, fmt.Errorf("read back VLAN interface %s: %w", vlan.Attrs().Name, err)
+	}
+
+	return created, nil
 }
 
 // RemoveLink deletes the VLAN sub-interface when it is still the one this run created.
@@ -109,9 +138,9 @@ func RemoveLink(value config.Config, created netlink.Link) error {
 	return nil
 }
 
-func removeManagedVLAN(value config.Config) error {
+func removeManagedVLAN(value config.Config, ops vlanLinkOperations) error {
 	name := value.WAN.VLANInterface
-	existing, err := netlink.LinkByName(name)
+	existing, err := ops.findLinkByName(name)
 	if err != nil {
 		if _, ok := errors.AsType[netlink.LinkNotFoundError](err); !ok {
 			return fmt.Errorf("inspect VLAN interface %s: %w", name, err)
@@ -125,12 +154,12 @@ func removeManagedVLAN(value config.Config) error {
 	}
 	if !managedVLAN(vlan) {
 		parent := fmt.Sprintf("link index %d", vlan.Attrs().ParentIndex)
-		if link, err := netlink.LinkByIndex(vlan.Attrs().ParentIndex); err == nil {
+		if link, err := ops.findLinkByIndex(vlan.Attrs().ParentIndex); err == nil {
 			parent = link.Attrs().Name
 		}
 		return fmt.Errorf("%w: %s is VLAN %d on %s; configured VLAN %d on %s; verify wan.interface and wan.vlanInterface before restarting", errForeignVLAN, name, vlan.VlanId, parent, value.WAN.VLAN, value.WAN.Interface)
 	}
-	if err := netlink.LinkDel(existing); err != nil {
+	if err := ops.deleteLink(existing); err != nil {
 		return fmt.Errorf("replace managed VLAN interface %s: %w", name, err)
 	}
 
@@ -151,21 +180,21 @@ func owned(link netlink.Link) bool {
 }
 
 // The kernel ignores IFLA_IFALIAS in the request that creates a link.
-func startVLAN(vlan netlink.Link, address string) error {
-	if err := netlink.LinkSetAlias(vlan, linkAlias); err != nil {
+func startVLAN(vlan netlink.Link, address string, ops vlanLinkOperations) error {
+	if err := ops.setLinkAlias(vlan, linkAlias); err != nil {
 		return fmt.Errorf("mark VLAN interface %s: %w", vlan.Attrs().Name, err)
 	}
-	if err := applyMAC(vlan, address); err != nil {
+	if err := applyMAC(vlan, address, ops); err != nil {
 		return err
 	}
-	if err := netlink.LinkSetUp(vlan); err != nil {
+	if err := ops.setLinkUp(vlan); err != nil {
 		return fmt.Errorf("bring up VLAN interface %s: %w", vlan.Attrs().Name, err)
 	}
 
 	return nil
 }
 
-func applyMAC(link netlink.Link, address string) error {
+func applyMAC(link netlink.Link, address string, ops vlanLinkOperations) error {
 	if address == "" {
 		return nil
 	}
@@ -173,7 +202,7 @@ func applyMAC(link netlink.Link, address string) error {
 	if err != nil {
 		return fmt.Errorf("parse VLAN MAC: %w", err)
 	}
-	if err := netlink.LinkSetHardwareAddr(link, mac); err != nil {
+	if err := ops.setLinkHardwareAddr(link, mac); err != nil {
 		return fmt.Errorf("set VLAN MAC %s: %w", address, err)
 	}
 

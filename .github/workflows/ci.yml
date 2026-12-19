@@ -50,7 +50,7 @@ jobs:
           - { package: service, test: "TestSecondDaemonCannotTakeTheIPTVNetwork", privileged: true }
           - {
               package: service,
-              test: "TestStatic(RunReleasesOnlyWhatItAdded|RunTakesOverTheAddressOfAnEarlierBuild|RoutesReturnWithTheUplinkAddress|RoutesReturnWithTheDHCPLease)",
+              test: "TestStatic(RunReleasesOnlyWhatItAdded|RunTakesOverTheAddressOfAnEarlierBuild|RunOnItsOwnVLANRetiresStrayAddressesAndStops|RoutesReturnWithTheUplinkAddress|RoutesReturnWithTheDHCPLease)",
               privileged: true,
             }
           - { package: service, test: "TestProxyIGMPProxyConfigurationFollowsSettingsOnly", privileged: true }
