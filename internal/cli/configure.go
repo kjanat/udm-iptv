@@ -192,6 +192,9 @@ func (f *configureFlags) apply(command *cobra.Command, value *config.Config) err
 			return fmt.Errorf("apply --profile: %w", err)
 		}
 		*value = selected
+		if value.WAN.Interface == "" {
+			*value = f.seed(*value)
+		}
 	}
 	f.applyReporting(command, value)
 	for _, field := range f.overrides(value) {

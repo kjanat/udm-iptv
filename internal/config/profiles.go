@@ -395,12 +395,28 @@ func (catalog Catalog) Apply(id string, current Config) (Config, error) {
 	}
 	value := profile.Config.Clone()
 	value.Telemetry = current.Telemetry
-	value.WAN.Interface = profileWANInterface(value.WAN.Interface, current.WAN.Interface)
+	value.WAN.Interface = profileWANInterface(value.WAN.Interface, catalog.physicalWAN(current))
 	if len(current.LAN.Interfaces) > 0 {
 		value.LAN.Interfaces = slices.Clone(current.LAN.Interfaces)
 	}
 
 	return value, nil
+}
+
+// physicalWAN is the port under current's uplink: the parent of a
+// sub-interface such as eth9.35, or nothing for a fixed provider interface
+// such as MagentaTV's ppp0, which runs over a port the configuration does not
+// name.
+func (catalog Catalog) physicalWAN(current Config) string {
+	if previous, found := catalog.Profile(current.Profile); found {
+		template := previous.Config.WAN.Interface
+		if template != "" && !strings.HasPrefix(template, "eth8.") && current.WAN.Interface == template {
+			return ""
+		}
+	}
+	parent, _, _ := strings.Cut(current.WAN.Interface, ".")
+
+	return parent
 }
 
 // The catalog uses eth8.N for a provider sub-interface on the selected WAN

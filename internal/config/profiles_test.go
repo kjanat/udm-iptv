@@ -260,6 +260,32 @@ func TestApplyKeepsProviderDictatedWAN(t *testing.T) {
 	}
 }
 
+// A profile without its own interface runs on the physical port under the
+// previous profile's uplink, and a fixed provider interface leaves the port
+// to detection.
+func TestApplyMovesOffTheProviderInterfaceOfThePreviousProfile(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ from, uplink, want string }{
+		{"posttv", "eth9.35", "eth9"},
+		{"magentatv", "ppp0", ""},
+		{"kpn", "eth9", "eth9"},
+		{ProfileCustom, "ppp1", "ppp1"},
+	} {
+		current, err := DefaultCatalog().Apply(test.from, DefaultKPN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.WAN.Interface = test.uplink
+		applied, err := DefaultCatalog().Apply("kpn", current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applied.WAN.Interface != test.want {
+			t.Errorf("KPN after %s on %s runs on %q, want %q", test.from, test.uplink, applied.WAN.Interface, test.want)
+		}
+	}
+}
+
 func TestPostTVUsesTheSelectedWANPort(t *testing.T) {
 	t.Parallel()
 	for currentWAN, want := range map[string]string{

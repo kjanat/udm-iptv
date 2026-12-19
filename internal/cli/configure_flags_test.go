@@ -223,6 +223,33 @@ func TestEveryFlagFieldIsAWizardField(t *testing.T) {
 	}
 }
 
+func TestProfileFlagDetectsTheWANPortUnderAProviderInterface(t *testing.T) {
+	t.Parallel()
+	command := &cobra.Command{Use: commandConfigure}
+	flags := &configureFlags{telemetry: config.Default().Telemetry, seed: func(value config.Config) config.Config {
+		value.WAN.Interface = "eth8"
+
+		return value
+	}}
+	flags.bind(command)
+	if err := command.Flags().Set("profile", config.ProfileKPN); err != nil {
+		t.Fatal(err)
+	}
+	value, err := config.FromProfile("magentatv", config.DefaultKPN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.WAN.Interface != "ppp0" {
+		t.Fatalf("MagentaTV runs on %q, so this asserts nothing", value.WAN.Interface)
+	}
+	if err := flags.apply(command, &value); err != nil {
+		t.Fatal(err)
+	}
+	if value.WAN.Interface != "eth8" {
+		t.Fatalf("KPN after MagentaTV runs on %q, want the detected eth8", value.WAN.Interface)
+	}
+}
+
 func TestPostTVProfileFlagKeepsTheSelectedWANPort(t *testing.T) {
 	t.Parallel()
 	for _, override := range []string{"", "eth3.35"} {
