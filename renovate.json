@@ -1,11 +1,11 @@
 {
-	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
-	"extends": [
-		"github>kjanat/kjanat//configs/renovate/nice"
-	],
-	"forkProcessing": "enabled",
-	"baseBranchPatterns": [
-		"$default",
-		"go"
-	]
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>kjanat/kjanat//configs/renovate/nice"
+  ],
+  "forkProcessing": "enabled",
+  "baseBranchPatterns": [
+    "$default",
+    "go"
+  ]
 }
