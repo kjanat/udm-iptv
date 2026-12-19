@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,6 +152,58 @@ func TestLeaseAddressWatchChecksTheLinkAtStart(t *testing.T) {
 	restored.expectQuiet(t)
 }
 
+var errInjectedRouteReplace = errors.New("apply DHCP route 213.75.112.0/21: no such process")
+
+// startRecordWatch watches a link that keeps its lease address while the
+// hook's record of the last lease says whether the hook applied it.
+func startRecordWatch(t *testing.T) (*addressWatch, *atomic.Bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	watch := &addressWatch{updates: make(chan netlink.AddrUpdate), failures: make(chan error, 1), cancel: cancel}
+	failed := &atomic.Bool{}
+	remaining := func() (int, error) {
+		if failed.Load() {
+			return 0, fmt.Errorf("%w: %w", errLeaseNotApplied, errInjectedRouteReplace)
+		}
+
+		return 1, nil
+	}
+	supervisor := &leaseAddressWatch{linkIndex: 7, remaining: remaining, timeout: watchTimeout, poll: watchTimeout / 4}
+	supervisor.check()
+	go supervisor.run(ctx, watch.updates, watch.failures)
+
+	return watch, failed
+}
+
+// A renewal the hook could not apply sends no address event. The watch
+// reads the record and fails the run with the hook's reason.
+func TestLeaseWatchReportsARenewalTheHookFailedToApply(t *testing.T) {
+	t.Parallel()
+	watch, failed := startRecordWatch(t)
+	watch.expectQuiet(t)
+	failed.Store(true)
+	select {
+	case err := <-watch.failures:
+		if !errors.Is(err, errLeaseNotApplied) || !errors.Is(err, errInjectedRouteReplace) {
+			t.Fatalf("failure = %v", err)
+		}
+	case <-time.After(10 * watchTimeout):
+		t.Fatal("the failed renewal was not reported")
+	}
+}
+
+// A later renewal the hook applied within the recovery window clears the
+// failure.
+func TestLeaseWatchForgivesAFailedRenewalTheNextRenewalFixes(t *testing.T) {
+	t.Parallel()
+	watch, failed := startRecordWatch(t)
+	failed.Store(true)
+	time.Sleep(watchTimeout / 4)
+	failed.Store(false)
+	watch.expectQuiet(t)
+}
+
 func TestLeaseAddressesOnCountsOnlyTheHooksAddresses(t *testing.T) {
 	t.Parallel()
 	lease, _ := netlink.ParseAddr("10.207.101.2/20")
@@ -173,5 +227,24 @@ func TestLeaseAddressesOnCountsOnlyTheHooksAddresses(t *testing.T) {
 	}
 	if _, err := leaseAddressesOn(path, func() ([]netlink.Addr, error) { return nil, os.ErrPermission }); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("listing failure lost: %v", err)
+	}
+}
+
+// The hook keeps the address of a renewal whose routes failed, so the
+// address alone does not show the lease is applied.
+func TestLeaseAddressesOnRejectsALeaseTheHookFailedToApply(t *testing.T) {
+	t.Parallel()
+	lease, err := netlink.ParseAddr("10.207.101.2/20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "lease.json")
+	record := network.Lease{Action: "renew", Interface: "eth8", ManagedAddresses: []netlink.Addr{*lease}}
+	if err := writeLeaseState(path, record, "run", errInjectedRouteReplace); err != nil {
+		t.Fatal(err)
+	}
+	count, err := leaseAddressesOn(path, func() ([]netlink.Addr, error) { return []netlink.Addr{*lease}, nil })
+	if !errors.Is(err, errLeaseNotApplied) || !strings.Contains(err.Error(), errInjectedRouteReplace.Error()) || count != 0 {
+		t.Fatalf("failed renewal counted %d addresses: %v", count, err)
 	}
 }
