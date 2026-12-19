@@ -25,7 +25,7 @@ IPTV travels over the same cable as your internet. So this is where the TV traff
 Connected only means a cable is plugged in and a link was detected.
 
 Enter another interface manually… lets you pick or type a port not in the list.`},
-	"vlan": {"IPTV VLAN ID", `Many providers send TV over a separate numbered lane on the same cable. That lane is called a VLAN.
+	fieldVLAN: {"IPTV VLAN ID", `Many providers send TV over a separate numbered lane on the same cable. That lane is called a VLAN.
 
 The number comes from your provider. KPN uses 4 for example.
 

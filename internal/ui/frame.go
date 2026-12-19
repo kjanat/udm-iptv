@@ -608,7 +608,7 @@ func (frame *Frame) closeHelpOn(press keyPress) tea.Cmd {
 }
 
 func (frame *Frame) rejectedByVLAN(press keyPress) bool {
-	return press.msg.Text != "" && !isDigits(press.msg.Text) && focusedKey(frame.wizard.Form) == "vlan"
+	return press.msg.Text != "" && !isDigits(press.msg.Text) && focusedKey(frame.wizard.Form) == fieldVLAN
 }
 
 func (frame *Frame) ignoreOn(keyPress) tea.Cmd {

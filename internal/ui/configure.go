@@ -221,15 +221,43 @@ func chooseProfile(ctx context.Context, catalog config.Catalog, run RunForm, cho
 	return cascade(ctx, run, profileSteps(catalog, suggestion), answers, remaining, start)
 }
 
-// applyProfile replaces the draft with the chosen profile's settings, keeping
-// the telemetry choice. Re-choosing the current profile keeps the draft.
-func applyProfile(catalog config.Catalog, value *config.Config, profileID string) error {
+// fieldVLAN is the settings form key of the IPTV VLAN ID.
+const fieldVLAN = "vlan"
+
+// answeredSettings copies each answerable setting that a profile replaces.
+// Catalog.Apply derives the WAN port and keeps the LAN list itself.
+var answeredSettings = map[string]func(to, from *config.Config){
+	fieldVLAN:        func(to, from *config.Config) { to.WAN.VLAN = from.WAN.VLAN },
+	"vlan-interface": func(to, from *config.Config) { to.WAN.VLANInterface = from.WAN.VLANInterface },
+	"vlan-mac":       func(to, from *config.Config) { to.WAN.VLANMAC = from.WAN.VLANMAC },
+	"dhcp":           func(to, from *config.Config) { to.WAN.DHCP = from.WAN.DHCP },
+	"dhcp-options":   func(to, from *config.Config) { to.WAN.DHCPOptions = slices.Clone(from.WAN.DHCPOptions) },
+	"static-address": func(to, from *config.Config) { to.WAN.StaticAddress = from.WAN.StaticAddress },
+	"dhcp-routes":    func(to, from *config.Config) { to.WAN.DHCPRoutes = from.WAN.DHCPRoutes },
+	"nat":            func(to, from *config.Config) { to.WAN.NATDestinations = slices.Clone(from.WAN.NATDestinations) },
+	"proxy-sources":  func(to, from *config.Config) { to.Proxy.SourceRanges = slices.Clone(from.Proxy.SourceRanges) },
+	"proxy":          func(to, from *config.Config) { to.Proxy.Program = from.Proxy.Program },
+	"igmp":           func(to, from *config.Config) { to.Proxy.IGMPVersion = from.Proxy.IGMPVersion },
+	"mld":            func(to, from *config.Config) { to.Proxy.MLDVersion = from.Proxy.MLDVersion },
+	"quickleave":     func(to, from *config.Config) { to.Proxy.QuickLeave = from.Proxy.QuickLeave },
+	"debug":          func(to, from *config.Config) { to.Proxy.Debug = from.Proxy.Debug },
+}
+
+// applyProfile replaces the draft with the chosen profile's settings. It keeps
+// the telemetry choice and each answered setting. Choosing the draft's own
+// profile again keeps the draft.
+func applyProfile(catalog config.Catalog, value *config.Config, profileID string, answered Answered) error {
 	if profileID == value.Profile {
 		return nil
 	}
 	applied, err := catalog.Apply(profileID, *value)
 	if err != nil {
 		return fmt.Errorf("select a provider profile: %w", err)
+	}
+	for key, keep := range answeredSettings {
+		if answered.has(key) {
+			keep(&applied, value)
+		}
 	}
 	*value = applied
 
@@ -440,7 +468,7 @@ func (session *configureSession) pickProfile(ctx context.Context) (wizardStage, 
 	}
 	session.asked = asked
 	changed := session.chosen.profile() != session.draft.Profile
-	if err := applyProfile(session.catalog, session.draft, session.chosen.profile()); err != nil {
+	if err := applyProfile(session.catalog, session.draft, session.chosen.profile(), session.answered); err != nil {
 		return stageChain, err
 	}
 	// Keep the form's edit buffers when revisiting the same provider. Some
@@ -521,7 +549,7 @@ func configurationGroups(value *config.Config, ports []Port, note string, fields
 func uplinkPages(value *config.Config, note string, fields *formValues) []*page {
 	dhcp := newDHCPConfirm(&value.WAN.DHCP, &value.WAN.StaticAddress)
 	connection := newPage(
-		huh.NewInput().Key("vlan").Title("IPTV VLAN ID").
+		huh.NewInput().Key(fieldVLAN).Title("IPTV VLAN ID").
 			Description("Use 0 when IPTV is untagged.").
 			Placeholder("4").Value(&fields.vlan).Validate(validateVLANID),
 		dhcp,

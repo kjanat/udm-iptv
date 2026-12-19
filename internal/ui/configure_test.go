@@ -22,17 +22,53 @@ func TestPostTVSelectionKeepsTheSelectedWANPort(t *testing.T) {
 	t.Parallel()
 	value := configtest.KPN()
 	value.WAN.Interface = "eth4"
-	if err := applyProfile(config.DefaultCatalog(), &value, "posttv"); err != nil {
+	if err := applyProfile(config.DefaultCatalog(), &value, "posttv", nil); err != nil {
 		t.Fatal(err)
 	}
 	if value.WAN.Interface != "eth4.35" {
 		t.Fatalf("PostTV selected %s, want eth4.35", value.WAN.Interface)
 	}
-	if err := applyProfile(config.DefaultCatalog(), &value, "posttv"); err != nil {
+	if err := applyProfile(config.DefaultCatalog(), &value, "posttv", nil); err != nil {
 		t.Fatal(err)
 	}
 	if value.WAN.Interface != "eth4.35" {
 		t.Fatalf("reselecting PostTV changed WAN to %s", value.WAN.Interface)
+	}
+}
+
+// configure --wan-vlan 100 --dhcp=false --static-address 10.0.0.2/24
+// followed by a provider choice keeps those answers, and the connection page
+// they cover stays skipped.
+func TestProviderChoiceKeepsAnsweredSettings(t *testing.T) {
+	t.Parallel()
+	value := configtest.KPN()
+	value.WAN.VLAN, value.WAN.DHCP, value.WAN.StaticAddress = 100, false, "10.0.0.2/24"
+	answered := Answered{"vlan", "dhcp", "static-address"}
+	if err := applyProfile(config.DefaultCatalog(), &value, "solcon", answered); err != nil {
+		t.Fatal(err)
+	}
+	if value.Profile != "solcon" || value.WAN.VLAN != 100 || value.WAN.DHCP || value.WAN.StaticAddress != "10.0.0.2/24" {
+		t.Fatalf("answered settings after choosing Solcon: profile %s, %+v", value.Profile, value.WAN)
+	}
+	unanswered := configtest.KPN()
+	unanswered.WAN.VLAN = 100
+	if err := applyProfile(config.DefaultCatalog(), &unanswered, "solcon", nil); err != nil {
+		t.Fatal(err)
+	}
+	if solcon, _ := config.DefaultCatalog().Profile("solcon"); unanswered.WAN.VLAN != solcon.Config.WAN.VLAN {
+		t.Fatalf("unanswered VLAN %d, want the profile's %d", unanswered.WAN.VLAN, solcon.Config.WAN.VLAN)
+	}
+}
+
+// Every settings field key a caller can answer is either kept across a
+// provider choice or derived by Catalog.Apply.
+func TestEveryAnswerableSettingSurvivesAProviderChoice(t *testing.T) {
+	t.Parallel()
+	derived := []string{"profile", "wan-port", "lan", "telemetry"}
+	for _, key := range FieldKeys() {
+		if _, kept := answeredSettings[key]; !kept && !slices.Contains(derived, key) {
+			t.Errorf("answerable key %q is lost when a provider is chosen", key)
+		}
 	}
 }
 
