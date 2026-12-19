@@ -122,7 +122,7 @@ func stillHealthy(current, initial healthSample, err error, observed, stable tim
 	unreadableWithinBound, failure := unreadable.observeSampleReportingUnreadableWithinBoundOrFailure(err)
 	switch {
 	case failure != nil:
-		return true, fmt.Errorf("service did not remain healthy: %w", failure)
+		return true, fmt.Errorf("service failed during the stability window: %w", failure)
 	case current != initial:
 		return true, errServiceRestarted
 	case unreadableWithinBound:

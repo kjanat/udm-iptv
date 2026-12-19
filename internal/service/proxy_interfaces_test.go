@@ -74,7 +74,7 @@ func TestProxyInterfaceRegistrationLossNeedsReadableEvidence(t *testing.T) {
 func TestProxyInterfaceEvidenceUnreadableExcludesFailuresOutsideTheProxyInterfaceInspection(t *testing.T) {
 	t.Parallel()
 	if proxyInterfaceEvidenceUnreadable(errDBusUnavailable) {
-		t.Fatalf("%v counted as unreadable proxy interface evidence", errDBusUnavailable)
+		t.Fatalf("%v counted as an unreadable proxy interface table or configuration", errDBusUnavailable)
 	}
 }
 

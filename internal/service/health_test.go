@@ -212,7 +212,7 @@ func TestHealthFailsWithTheLastCauseWhenProxyInterfaceEvidenceStaysUnreadable(t 
 				t.Fatalf("health failed after %d reads, want 1 ready and 5 unreadable: %v", calls, err)
 			}
 			if !errors.Is(err, mroute.ErrTableUnreadable) || !strings.Contains(err.Error(), "sample 6 failed") {
-				t.Fatalf("persistent unreadable evidence lost its last cause: %v", err)
+				t.Fatalf("persistent unreadable proxy interface tables lost their last cause: %v", err)
 			}
 		})
 	}
