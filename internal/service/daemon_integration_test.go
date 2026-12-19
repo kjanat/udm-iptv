@@ -117,6 +117,34 @@ func TestStaticRunReleasesOnlyWhatItAdded(t *testing.T) {
 	}
 }
 
+// Linux removes the configured routes with an externally assigned uplink's
+// last address. The daemon installs them again when an address returns.
+func TestStaticRoutesReturnWithTheUplinkAddress(t *testing.T) {
+	enterPrivateRuntime(t)
+	uplink := addUpLink(t, "wan-test")
+	firmware := mustAddress(t, "192.0.2.50/24")
+	if err := netlink.AddrAdd(uplink, firmware); err != nil {
+		t.Fatal(err)
+	}
+	configPath, stateDir := staticDaemonFixture(t, "")
+
+	process := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, process)
+	assertRoute(t, uplink, "198.51.100.0/24", true)
+	if err := netlink.AddrDel(uplink, firmware); err != nil {
+		t.Fatal(err)
+	}
+	assertRoute(t, uplink, "198.51.100.0/24", false)
+	if err := netlink.AddrAdd(uplink, firmware); err != nil {
+		t.Fatal(err)
+	}
+	waitRoute(t, uplink, "198.51.100.0/24")
+
+	stopStaticDaemon(t, process)
+	assertAddress(t, uplink, "192.0.2.50/24", true)
+	assertRoute(t, uplink, "198.51.100.0/24", false)
+}
+
 // addUpLink adds a veth pair and brings both ends up, so name has a carrier.
 func addUpLink(t *testing.T, name string) netlink.Link {
 	t.Helper()
@@ -139,6 +167,16 @@ func addUpLink(t *testing.T, name string) netlink.Link {
 	return link
 }
 
+func mustAddress(t *testing.T, value string) *netlink.Addr {
+	t.Helper()
+	address, err := netlink.ParseAddr(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return address
+}
+
 func onLinkRoute(t *testing.T, link netlink.Link, destination string) netlink.Route {
 	t.Helper()
 	_, prefix, err := net.ParseCIDR(destination)
@@ -150,7 +188,8 @@ func onLinkRoute(t *testing.T, link netlink.Link, destination string) netlink.Ro
 }
 
 // staticDaemonFixture configures an untagged uplink on wan-test with the
-// given static address and one configured route.
+// given static address, or with the address the test assigns when it is
+// empty, and one configured route.
 func staticDaemonFixture(t *testing.T, address string) (string, string) {
 	t.Helper()
 	configPath, stateDir, _ := daemonFixture(t)
@@ -238,6 +277,18 @@ func assertRoute(t *testing.T, link netlink.Link, destination string, want bool)
 	if found := hasRoute(t, link, destination); found != want {
 		t.Fatalf("route %s on %s: %t, want %t", destination, link.Attrs().Name, found, want)
 	}
+}
+
+func waitRoute(t *testing.T, link netlink.Link, destination string) {
+	t.Helper()
+	deadline := time.Now().Add(daemonWait)
+	for time.Now().Before(deadline) {
+		if hasRoute(t, link, destination) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("route %s did not return to %s", destination, link.Attrs().Name)
 }
 
 func assertOwnedBy(t *testing.T, process *daemonProcess, created netlink.Link) Owner {

@@ -445,7 +445,7 @@ func (application *Daemon) startConnection(ctx context.Context, value config.Con
 		return application.startDHCPConnection(ctx, value, claimed)
 	}
 	var staticFailure <-chan error
-	if addressing.Static().IsValid() {
+	if addressing.Static().IsValid() || len(value.WAN.StaticRoutes) > 0 {
 		var err error
 		staticFailure, err = startStaticReconciler(ctx, value, addressing, claimed)
 		if err != nil {
@@ -531,7 +531,10 @@ func reportFailure(failures chan<- error, cause error) {
 }
 
 // restoreStaticNetwork applies the static address and routes again after the
-// static address is deleted.
+// static address is deleted, and the routes again after an address is added
+// to the link. Linux removes a link's routes with its last IPv4 address and
+// leaves them out when an address returns. Replacing an address reports it
+// as added, so an added address reapplies only the routes.
 func restoreStaticNetwork(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork, updates <-chan netlink.AddrUpdate, failures chan<- error) {
 	for {
 		select {
@@ -582,9 +585,17 @@ func staticReapplication(value config.Config, addressing config.Addressing, link
 		return func(ownership *network.StaticOwnership) error {
 			return network.ApplyStatic(value, addressing, link, false, ownership)
 		}
+	case addressAdded(index, update) && len(value.WAN.StaticRoutes) > 0:
+		return func(ownership *network.StaticOwnership) error {
+			return network.ApplyStaticRoutes(value, link, false, ownership)
+		}
 	default:
 		return nil
 	}
+}
+
+func addressAdded(linkIndex int, update netlink.AddrUpdate) bool {
+	return update.NewAddr && update.LinkIndex == linkIndex && update.LinkAddress.IP.To4() != nil
 }
 
 func unexpectedProcessExit(name string, err error) error {

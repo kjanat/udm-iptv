@@ -117,6 +117,23 @@ func TestStaticRecordRejectsACorruptFile(t *testing.T) {
 	}
 }
 
+func TestAddressAddedMatchesAnIPv4AddressOnTheLink(t *testing.T) {
+	t.Parallel()
+	added := netlink.AddrUpdate{NewAddr: true, LinkIndex: 8, LinkAddress: net.IPNet{IP: net.IPv4(192, 0, 2, 50), Mask: net.CIDRMask(24, 32)}}
+	if !addressAdded(8, added) {
+		t.Fatal("an added IPv4 address was missed")
+	}
+	for name, update := range map[string]netlink.AddrUpdate{
+		"deleted":    {LinkIndex: 8, LinkAddress: added.LinkAddress},
+		"other link": {NewAddr: true, LinkIndex: 9, LinkAddress: added.LinkAddress},
+		"IPv6":       {NewAddr: true, LinkIndex: 8, LinkAddress: net.IPNet{IP: net.ParseIP("2001:db8::1"), Mask: net.CIDRMask(64, 128)}},
+	} {
+		if addressAdded(8, update) {
+			t.Errorf("%s update counted as an added address", name)
+		}
+	}
+}
+
 func TestStaticReapplicationFollowsTheAddressUpdate(t *testing.T) {
 	t.Parallel()
 	link := &netlink.Dummy{Index: 8}
@@ -127,13 +144,18 @@ func TestStaticReapplicationFollowsTheAddressUpdate(t *testing.T) {
 	}
 	static := net.IPNet{IP: net.IPv4(10, 20, 30, 2), Mask: net.CIDRMask(24, 32)}
 	other := net.IPNet{IP: net.IPv4(192, 0, 2, 50), Mask: net.CIDRMask(24, 32)}
+	withoutRoutes := value
+	withoutRoutes.WAN.StaticRoutes = nil
 	for name, test := range map[string]struct {
 		value  config.Config
 		update netlink.AddrUpdate
 		want   bool
 	}{
-		"static address deleted": {value, netlink.AddrUpdate{LinkIndex: 8, LinkAddress: static}, true},
-		"other address deleted":  {value, netlink.AddrUpdate{LinkIndex: 8, LinkAddress: other}, false},
+		"static address deleted":      {value, netlink.AddrUpdate{LinkIndex: 8, LinkAddress: static}, true},
+		"address added":               {value, netlink.AddrUpdate{NewAddr: true, LinkIndex: 8, LinkAddress: other}, true},
+		"address added, no routes":    {withoutRoutes, netlink.AddrUpdate{NewAddr: true, LinkIndex: 8, LinkAddress: other}, false},
+		"other address deleted":       {value, netlink.AddrUpdate{LinkIndex: 8, LinkAddress: other}, false},
+		"address added on other link": {value, netlink.AddrUpdate{NewAddr: true, LinkIndex: 9, LinkAddress: other}, false},
 	} {
 		if got := staticReapplication(test.value, addressing, link, test.update) != nil; got != test.want {
 			t.Errorf("%s: reapplies %t, want %t", name, got, test.want)
