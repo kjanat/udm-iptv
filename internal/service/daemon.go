@@ -67,7 +67,20 @@ var (
 	errProcessExited             = errors.New("exited unexpectedly")
 	errAddressSubscriptionClosed = errors.New("address change subscription closed")
 	errDHCPLeaseTimeout          = errors.New("the DHCP hook did not apply a lease within 30 seconds")
+	errDHCPHookNotExecutable     = errors.New("the DHCP hook is not an executable file")
 )
+
+type dhcpLeaseWaitSchedule struct {
+	leaseStatePath string
+	acquireTimeout time.Duration
+	pollInterval   time.Duration
+}
+
+var productionDHCPLeaseWaitSchedule = dhcpLeaseWaitSchedule{
+	leaseStatePath: leaseStatePath,
+	acquireTimeout: dhcpAcquireTimeout,
+	pollInterval:   dhcpLeasePoll,
+}
 
 // RuntimeState is the running proxy's identity, read by `udm-iptv status`.
 type RuntimeState struct {
@@ -683,6 +696,9 @@ func (application *Daemon) startDHCP(ctx context.Context, value config.Config, o
 
 func (application *Daemon) startDHCPClient(ctx context.Context, value config.Config, owner string) (*managedProcess, error) {
 	hook := filepath.Join(application.StateDir, "bin", "udhcpc-hook")
+	if err := requireExecutableDHCPHook(hook); err != nil {
+		return nil, err
+	}
 	arguments := dhcpArguments(value, hook)
 	binary := "udhcpc"
 	if _, err := exec.LookPath(binary); err != nil {
@@ -699,10 +715,22 @@ func (application *Daemon) startDHCPClient(ctx context.Context, value config.Con
 	if err != nil {
 		return nil, fmt.Errorf("start DHCP client: %w", err)
 	}
-	if err := waitDHCPLease(ctx, process, network.Target(value), owner); err != nil {
+	if err := waitDHCPLease(ctx, process, productionDHCPLeaseWaitSchedule, network.Target(value), owner); err != nil {
 		return nil, errors.Join(err, process.stop())
 	}
 	return process, nil
+}
+
+func requireExecutableDHCPHook(hookPath string) error {
+	info, err := os.Stat(hookPath)
+	if err != nil {
+		return fmt.Errorf("check the DHCP hook: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%w: %s has mode %s", errDHCPHookNotExecutable, hookPath, info.Mode())
+	}
+
+	return nil
 }
 
 // The hook records udhcpc's lower-case environment as lease options. A clean
@@ -730,11 +758,12 @@ func dhcpArguments(value config.Config, hook string) []string {
 // waitDHCPLease waits until the hook records that it applied a lease of
 // this run to target. An address on the interface is not enough: the hook
 // sets it before the routes, and a route it could not install is a failure.
-func waitDHCPLease(ctx context.Context, process *managedProcess, target, owner string) error {
-	deadline := time.NewTimer(dhcpAcquireTimeout)
+func waitDHCPLease(ctx context.Context, process *managedProcess, schedule dhcpLeaseWaitSchedule, target, owner string) error {
+	deadline := time.NewTimer(schedule.acquireTimeout)
 	defer deadline.Stop()
-	ticker := time.NewTicker(dhcpLeasePoll)
+	ticker := time.NewTicker(schedule.pollInterval)
 	defer ticker.Stop()
+	var lastLeaseStateReadFailure error
 	for {
 		select {
 		case <-ctx.Done():
@@ -742,10 +771,15 @@ func waitDHCPLease(ctx context.Context, process *managedProcess, target, owner s
 		case <-process.done:
 			return unexpectedProcessExit("DHCP client before applying a lease", process.err)
 		case <-deadline.C:
-			return errDHCPLeaseTimeout
+			return dhcpLeaseTimeoutWithTheLastLeaseStateReadFailure(lastLeaseStateReadFailure)
 		case <-ticker.C:
-			state, err := ReadLeaseState()
+			state, err := readLeaseState(schedule.leaseStatePath)
+			lastLeaseStateReadFailure = nil
 			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					lastLeaseStateReadFailure = err
+				}
+
 				continue
 			}
 			ready, err := leaseReady(state, target, owner)
@@ -757,6 +791,14 @@ func waitDHCPLease(ctx context.Context, process *managedProcess, target, owner s
 			}
 		}
 	}
+}
+
+func dhcpLeaseTimeoutWithTheLastLeaseStateReadFailure(lastLeaseStateReadFailure error) error {
+	if lastLeaseStateReadFailure == nil {
+		return errDHCPLeaseTimeout
+	}
+
+	return fmt.Errorf("%w: the last lease state read failed: %w", errDHCPLeaseTimeout, lastLeaseStateReadFailure)
 }
 
 func configureGracefulStop(command *exec.Cmd) {

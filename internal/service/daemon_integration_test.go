@@ -644,11 +644,12 @@ func daemonFixture(t *testing.T) (string, string, string) {
 	t.Helper()
 	stateDir := t.TempDir()
 	binaries := filepath.Join(stateDir, "stand-ins")
-	for name, script := range map[string]string{
-		"udhcpc":   "#!/bin/sh\necho " + daemonAcquiring + "\nexec sleep 60\n",
-		"iptables": "#!/bin/sh\nexit 0\n",
+	for path, script := range map[string]string{
+		filepath.Join(binaries, "udhcpc"):             "#!/bin/sh\necho " + daemonAcquiring + "\nexec sleep 60\n",
+		filepath.Join(binaries, "iptables"):           "#!/bin/sh\nexit 0\n",
+		filepath.Join(stateDir, "bin", "udhcpc-hook"): "#!/bin/sh\nexit 0\n",
 	} {
-		if err := atomicfile.Write(filepath.Join(binaries, name), []byte(script), filemode.PrivateExecutable); err != nil {
+		if err := atomicfile.Write(path, []byte(script), filemode.PrivateExecutable); err != nil {
 			t.Fatal(err)
 		}
 	}
