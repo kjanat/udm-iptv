@@ -144,11 +144,15 @@ func (backend SystemBackend) Activate(ctx context.Context, plan Plan) error {
 	return err
 }
 
-// CheckHealth waits for readiness. Reporting waits until cleanup also succeeds.
-func (backend SystemBackend) CheckHealth(ctx context.Context, _ Plan) error {
+// CheckHealth waits for readiness, which commits the installation, and
+// reports the configuration as applied.
+func (backend SystemBackend) CheckHealth(ctx context.Context, plan Plan) error {
 	err := backend.Health(ctx)
 	if err != nil {
 		return fmt.Errorf("installation completed but the service is unhealthy: %w", err)
+	}
+	if backend.Healthy != nil {
+		backend.Healthy(plan.Config)
 	}
 	return nil
 }
@@ -162,13 +166,7 @@ func (backend SystemBackend) Cleanup(ctx context.Context, plan Plan) error {
 		return err
 	}
 	backup := filepath.Join(plan.StateDir, legacyConfigurationBackupName)
-	if err := moveLegacyPackageConfigurationToBackup(legacyPackageConfigurationPath, backup); err != nil {
-		return err
-	}
-	if backend.Healthy != nil {
-		backend.Healthy(plan.Config)
-	}
-	return nil
+	return moveLegacyPackageConfigurationToBackup(legacyPackageConfigurationPath, backup)
 }
 
 func connectObsoleteUnitControl(ctx context.Context) (obsoleteUnitControl, error) {
@@ -207,7 +205,7 @@ func retireObsoleteRestoreUnit(ctx context.Context, unitFile string, connect fun
 	}
 	control, err := connect(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("retire obsolete unit file %s: %w", unitFile, err)
 	}
 	defer control.disconnect()
 	if err := quiesceObsoleteRestoreUnit(ctx, control); err != nil {

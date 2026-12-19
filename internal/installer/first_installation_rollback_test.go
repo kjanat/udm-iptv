@@ -247,7 +247,7 @@ func TestSystemBackendBeginsARollbackForAFirstInstallation(t *testing.T) {
 
 func TestFailedFirstInstallationUndoesEveryStage(t *testing.T) {
 	t.Parallel()
-	stages := stepNames(newFirstInstallationTestLayout(t).plan())
+	stages := transactionalStageNames(newFirstInstallationTestLayout(t).plan())
 	for index, stage := range stages {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
@@ -285,7 +285,7 @@ func TestSuccessfulFirstInstallationDiscardsItsRollback(t *testing.T) {
 
 func TestFailedV4MigrationReportsTheV4PackageAndPreparesARetry(t *testing.T) {
 	t.Parallel()
-	stages := stepNames(newFirstInstallationTestLayout(t).plan())
+	stages := transactionalStageNames(newFirstInstallationTestLayout(t).plan())
 	for index, stage := range stages[1:] {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()

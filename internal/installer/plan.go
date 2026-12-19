@@ -12,7 +12,10 @@ import (
 	"github.com/kjanat/udm-iptv/internal/telemetry"
 )
 
-var errPathNotAbsolute = errors.New("installation path must be absolute")
+var (
+	errPathNotAbsolute                             = errors.New("installation path must be absolute")
+	errNewInstallationRunsButLeftoverCleanupFailed = errors.New("the new installation is running, but cleanup of files from an earlier installation failed, and another udm-iptv install finishes the cleanup")
+)
 
 // Plan is the validated input for preview and execution. It performs no I/O.
 type Plan struct {
@@ -82,6 +85,11 @@ func (p Plan) steps() []step {
 	)
 }
 
+func (p Plan) transactionalInstallationStepsAndCleanupAfterCommit() ([]step, step) {
+	steps := p.steps()
+	return steps[:len(steps)-1], steps[len(steps)-1]
+}
+
 // Preview intentionally does not accept a Backend: it cannot apply the plan.
 // Configuration contents are not printed, since they can include private data.
 func (p Plan) Preview(out io.Writer) error {
@@ -100,32 +108,53 @@ func (p Plan) Preview(out io.Writer) error {
 	return writeString(out, "Preview complete. Prerequisites and service health remain untested.\n")
 }
 
-// Execute stops at the first failure. Cleanup is reached only after health passes.
-func (p Plan) Execute(ctx context.Context, backend Backend) (result error) {
-	err := p.Validate()
+// Execute stops at the first failure. Health commits the installation, so a
+// cleanup failure after it reports errNewInstallationRunsButLeftoverCleanupFailed
+// with the new installation in place.
+func (p Plan) Execute(ctx context.Context, backend Backend) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	transactionalSteps, cleanupAfterCommit := p.transactionalInstallationStepsAndCleanupAfterCommit()
+	transaction, err := p.executeTransactionalInstallationSteps(ctx, backend, transactionalSteps)
 	if err != nil {
 		return err
 	}
-	for index, stage := range p.steps() {
-		err := ctx.Err()
-		if err != nil {
-			return fmt.Errorf("installation cancelled before %q: %w", stage.name, err)
-		}
-		stepCtx, finish := telemetry.Step(ctx, stage.name)
-		err = stage.run(backend, stepCtx, p)
-		finish(err)
-		if err != nil {
-			return fmt.Errorf("%s: %w", stage.name, err)
+	commitErr := transaction.settle(ctx, nil)
+	if err := p.executeStep(ctx, backend, cleanupAfterCommit); err != nil {
+		return errors.Join(commitErr, fmt.Errorf("%w: %w", errNewInstallationRunsButLeftoverCleanupFailed, err))
+	}
+
+	return commitErr
+}
+
+func (p Plan) executeTransactionalInstallationSteps(ctx context.Context, backend Backend, steps []step) (InstallationTransaction, error) {
+	var transaction InstallationTransaction
+	for index, stage := range steps {
+		if err := p.executeStep(ctx, backend, stage); err != nil {
+			return InstallationTransaction{}, transaction.settle(ctx, err)
 		}
 		if index == 0 {
-			transaction, err := backend.Begin(ctx, p)
+			began, err := backend.Begin(ctx, p)
 			if err != nil {
-				return fmt.Errorf("prepare installation recovery: %w", err)
+				return InstallationTransaction{}, fmt.Errorf("prepare installation recovery: %w", err)
 			}
-			if transaction.finish != nil {
-				defer func() { result = transaction.finish(ctx, result) }()
-			}
+			transaction = began
 		}
+	}
+
+	return transaction, nil
+}
+
+func (p Plan) executeStep(ctx context.Context, backend Backend, stage step) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("installation cancelled before %q: %w", stage.name, err)
+	}
+	stepCtx, finish := telemetry.Step(ctx, stage.name)
+	err := stage.run(backend, stepCtx, p)
+	finish(err)
+	if err != nil {
+		return fmt.Errorf("%s: %w", stage.name, err)
 	}
 
 	return nil

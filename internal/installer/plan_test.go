@@ -68,8 +68,17 @@ func (b *recordingBackend) Cleanup(context.Context, Plan) error {
 }
 
 func stepNames(p Plan) []string {
-	names := make([]string, 0, len(p.steps()))
-	for _, stage := range p.steps() {
+	return stageNames(p.steps())
+}
+
+func transactionalStageNames(p Plan) []string {
+	steps, _ := p.transactionalInstallationStepsAndCleanupAfterCommit()
+	return stageNames(steps)
+}
+
+func stageNames(steps []step) []string {
+	names := make([]string, 0, len(steps))
+	for _, stage := range steps {
 		names = append(names, stage.name)
 	}
 

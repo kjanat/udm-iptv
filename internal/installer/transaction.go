@@ -25,6 +25,13 @@ type InstallationTransaction struct {
 	finish func(context.Context, error) error
 }
 
+func (transaction InstallationTransaction) settle(ctx context.Context, cause error) error {
+	if transaction.finish == nil {
+		return cause
+	}
+	return transaction.finish(ctx, cause)
+}
+
 type installationSnapshot struct {
 	directory string
 	paths     []recoveryPath
