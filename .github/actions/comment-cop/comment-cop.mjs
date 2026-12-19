@@ -643,6 +643,33 @@ async function copThreads(github, pull) {
 	}
 }
 
+const COMPARE_PAGE_SIZE = 100;
+
+/** @param {RunArguments['github']} github @param {Pull} pull @param {RunArguments['context']['payload']} payload */
+async function pushedCommits(github, pull, payload) {
+	const commits = await github.paginate(github.rest.pulls.listCommits, {
+		owner: pull.owner,
+		repo: pull.repo,
+		pull_number: pull.pullNumber,
+		per_page: 100,
+	});
+	const before = payload.action === 'synchronize' ? payload.before : undefined;
+	if (typeof before !== 'string' || !/^[a-f0-9]{40}$/.test(before) || /^0+$/.test(before)) return commits;
+	const added = new Set();
+	for (let page = 1;; page++) {
+		const { data } = await github.rest.repos.compareCommitsWithBasehead({
+			owner: pull.owner,
+			repo: pull.repo,
+			basehead: `${before}...${pull.headSha}`,
+			per_page: COMPARE_PAGE_SIZE,
+			page,
+		});
+		for (const commit of data.commits) added.add(commit.sha);
+		if (data.commits.length < COMPARE_PAGE_SIZE || added.size >= data.total_commits) break;
+	}
+	return commits.filter(commit => added.has(commit.sha));
+}
+
 /** @param {RunArguments} args @param {Sleep} [sleep] */
 export default async function run({ github, context, core }, sleep = delay) {
 	const pullRequest = context.payload.pull_request;
@@ -695,12 +722,7 @@ export default async function run({ github, context, core }, sleep = delay) {
 		groups.push(...groupsFromPatch(file.path, file.patch, source));
 	}
 
-	const commits = await github.paginate(github.rest.pulls.listCommits, {
-		owner,
-		repo,
-		pull_number: pullNumber,
-		per_page: 100,
-	});
+	const commits = await pushedCommits(github, pull, context.payload);
 	const prose = [
 		...commits.flatMap(commit =>
 			commitFindings(`Commit ${context.serverUrl}/${owner}/${repo}/commit/${commit.sha}`, commit.commit.message)
@@ -908,7 +930,7 @@ if (import.meta.main) {
 		|| positional.length > 1 || (args.includes('--rules') && positional.length > 0);
 	if (invalid || args.includes('--help') || args.includes('-h')) {
 		console.log(
-			'usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go strings. Vendor paths, unsupported file types, Markdown code fences and Go struct tags are outside the source scan.\nCommit messages and PR descriptions are scanned in full.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.',
+			'usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go strings. Vendor paths, unsupported file types, Markdown code fences and Go struct tags are outside the source scan.\nPR descriptions are scanned in full. On a PR push, Comment Cop scans the commits that the push added. Opening or reopening a PR scans every commit. A local run scans every commit after <base-ref>.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.',
 		);
 		process.exitCode = invalid ? 2 : 0;
 	} else if (args.includes('--rules')) {

@@ -381,8 +381,19 @@ const cleanCommit = { sha: 'c'.repeat(40), commit: { message: 'docs: add a polic
 const flaggedCommit = { sha: 'b'.repeat(40), commit: { message: 'Keep the origin serving it\n\nBody.' } };
 
 /** @param {string[]} seenBodies @param {Error[]} submitErrors */
-function reviewHarness(seenBodies = [], submitErrors = [], files = reviewFiles, commits = [cleanCommit], reviews = []) {
+function reviewHarness(
+	seenBodies = [],
+	submitErrors = [],
+	files = reviewFiles,
+	commits = [cleanCommit],
+	reviews = [],
+	/** @type {string[][]} */ comparePages = [],
+) {
 	const pending = [...submitErrors];
+	const compareTotal = comparePages.flat().length;
+	const compareCommitsWithBasehead = mock.fn(async (/** @type {{page: number}} */ params) => ({
+		data: { total_commits: compareTotal, commits: (comparePages[params.page - 1] ?? []).map(sha => ({ sha })) },
+	}));
 	const createReview = mock.fn(async (/** @type {ReviewParams} */ params) => {
 		const error = pending.shift();
 		if (error) throw error;
@@ -422,7 +433,10 @@ function reviewHarness(seenBodies = [], submitErrors = [], files = reviewFiles, 
 	const request = mock.fn(async (/** @type {string} */ _url) => ({ data: 'Plain Markdown with no code fences.' }));
 	const args = {
 		github: {
-			rest: { pulls: { listFiles, listCommits, listReviews, dismissReview, createReview } },
+			rest: {
+				pulls: { listFiles, listCommits, listReviews, dismissReview, createReview },
+				repos: { compareCommitsWithBasehead },
+			},
 			paginate,
 			request,
 			graphql,
@@ -446,6 +460,7 @@ function reviewHarness(seenBodies = [], submitErrors = [], files = reviewFiles, 
 		args: /** @type {Parameters<typeof run>[0]} */ (/** @type {unknown} */ (args)),
 		paginate,
 		listFiles,
+		compareCommitsWithBasehead,
 		request,
 		state,
 		createReview,
@@ -514,6 +529,67 @@ test('requests changes for commit messages and the description, fails the job, a
 	});
 	assert.equal(clean.setFailed.mock.callCount(), 0);
 	assert.equal(proseBody([]).startsWith('<!-- actionlint-comment-cop:prose -->'), true);
+});
+
+const laterFlaggedCommit = {
+	sha: 'e'.repeat(40),
+	commit: { message: 'Keep the cache that the loader fills\n\nBody.' },
+};
+const pushBefore = 'f'.repeat(40);
+
+/** @param {string[][]} comparePages @param {Record<string, unknown>} event */
+async function pushRun(comparePages, event) {
+	const h = reviewHarness([], [], [], [flaggedCommit, cleanCommit, laterFlaggedCommit], [], comparePages);
+	Object.assign(h.args.context.payload, event);
+	await run(h.args, h.sleep);
+	return h;
+}
+
+test('a push has only the pull request commits it added scanned', async () => {
+	const baseCommit = '9'.repeat(40);
+	const h = await pushRun([[cleanCommit.sha, baseCommit, laterFlaggedCommit.sha]], {
+		action: 'synchronize',
+		before: pushBefore,
+	});
+	assert.deepEqual(h.compareCommitsWithBasehead.mock.calls.map(call => call.arguments[0]), [
+		{ owner: 'owner', repo: 'repo', basehead: `${pushBefore}...${'a'.repeat(40)}`, per_page: 100, page: 1 },
+	]);
+	const [review] = requestedChanges(h);
+	assert.match(review.body, /commit\/e{40}/);
+	assert.doesNotMatch(review.body, /commit\/b{40}/);
+	assert.deepEqual(h.setFailed.mock.calls[0].arguments, [
+		'Comment Cop: 1 finding(s) in the commit messages or the description.',
+	]);
+});
+
+test('a push that adds only clean commits passes over earlier flagged commits', async () => {
+	const h = await pushRun([[cleanCommit.sha]], { action: 'synchronize', before: pushBefore });
+	assert.equal(requestedChanges(h).length, 0);
+	assert.equal(h.setFailed.mock.callCount(), 0);
+});
+
+test('a push comparison reads every page', async () => {
+	const filler = Array.from({ length: 100 }, (_, index) => index.toString(16).padStart(40, '0'));
+	const h = await pushRun([filler, [laterFlaggedCommit.sha]], { action: 'synchronize', before: pushBefore });
+	assert.deepEqual(h.compareCommitsWithBasehead.mock.calls.map(call => call.arguments[0].page), [1, 2]);
+	assert.match(requestedChanges(h)[0].body, /commit\/e{40}/);
+});
+
+test('opening, reopening and a push without a usable before scan every commit', async () => {
+	for (
+		const event of [
+			{ action: 'opened' },
+			{ action: 'reopened', before: pushBefore },
+			{ action: 'synchronize' },
+			{ action: 'synchronize', before: '0'.repeat(40) },
+		]
+	) {
+		const h = await pushRun([[cleanCommit.sha]], event);
+		assert.equal(h.compareCommitsWithBasehead.mock.callCount(), 0, JSON.stringify(event));
+		const [review] = requestedChanges(h);
+		assert.match(review.body, /commit\/b{40}/);
+		assert.match(review.body, /commit\/e{40}/);
+	}
 });
 
 test('quotes a bodiless commit subject without a details block', () => {
