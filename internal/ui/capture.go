@@ -2,8 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -27,8 +25,9 @@ const (
 	// chromeHeight is the frame rows the viewport must leave for surrounding chrome.
 	chromeHeight = 5
 	// statusHeight is the rows the fixed status block takes above the timeline.
-	statusHeight = 5
-	markerPrompt = "marker: "
+	statusHeight             = 5
+	markerPrompt             = "marker: "
+	expectedCompletionMarker = "expected completion "
 )
 
 type captureModel struct {
@@ -45,6 +44,7 @@ type captureModel struct {
 	done                 bool
 	failed               bool
 	finalSnapshotPartial bool
+	follower             *captureFileFollower
 }
 
 // NewCaptureModel builds a Bubble Tea model that follows a diagnostics capture in progress.
@@ -60,7 +60,7 @@ func NewCaptureModel(capturePath string, completion time.Time, pid int) tea.Mode
 	input.Prompt = markerPrompt
 	input.Placeholder = "TV switched on"
 
-	return captureModel{capturePath: capturePath, completion: completion, pid: pid, viewport: view, spinner: progress, input: input}
+	return captureModel{capturePath: capturePath, completion: completion, pid: pid, viewport: view, spinner: progress, input: input, follower: &captureFileFollower{}}
 }
 
 func (model captureModel) Init() tea.Cmd {
@@ -152,67 +152,33 @@ func (model captureModel) resized(msg tea.WindowSizeMsg) captureModel {
 }
 
 func (model captureModel) refreshed() captureModel {
-	data, err := os.ReadFile(model.capturePath)
-	if err != nil {
+	changed, err := model.follower.readAppendedBytes(model.capturePath)
+	if err != nil || !changed {
 		return model
 	}
-	content := string(data)
+	follower := model.follower
 	followBottom := model.viewport.AtBottom()
-	events := parseCapture(content)
-	if len(events) > 0 {
-		model.structured = true
-		model.viewport.SetContent(strings.Join(timeline(events), "\n"))
-		model.status = status(latestSnapshot(events))
-		model.status = append(model.status, capturePrivacy(events)...)
-		model.done = hasEvent(events, diagnostics.EventCompleted)
-		model.failed = hasEvent(events, diagnostics.EventFailed, diagnostics.EventTimeout)
-		model.finalSnapshotPartial = hasEvent(events, diagnostics.EventPartialFinal)
+	model.structured = follower.structured()
+	if model.structured {
+		model.viewport.SetContent(strings.Join(follower.timeline.lines, "\n"))
+		model.status = append(status(follower.latestSnapshot), follower.privacy()...)
+		model.done = follower.completedEventSeen
+		model.failed = follower.stoppedEventSeen
+		model.finalSnapshotPartial = follower.partialFinalEventSeen
 	} else {
-		model.viewport.SetContent(content)
-		model.done = captureCompleted(content)
-		model.failed = captureStopped(content)
-		model.finalSnapshotPartial = strings.Contains(content, diagnostics.PartialFinalSnapshotHeading)
+		model.viewport.SetContent(follower.textContent())
+		model.done = follower.textCaptureCompleted()
+		model.failed = follower.textCaptureStopped()
+		model.finalSnapshotPartial = follower.textCaptureFinalSnapshotPartial()
 	}
 	if followBottom {
 		model.viewport.GotoBottom()
 	}
 	if model.completion.IsZero() {
-		model.completion = captureCompletion(content)
+		model.completion = follower.expectedCompletion
 	}
 
 	return model
-}
-
-func capturePrivacy(events []diagnostics.Event) []string {
-	if len(events) == 0 || events[0].Privacy != diagnostics.PrivacySanitized {
-		return []string{"Privacy: " + diagnostics.PrivacyPrivate}
-	}
-	lines := []string{"Privacy: " + diagnostics.PrivacySanitized}
-	if order := events[len(events)-1].AddressOrder; len(order) > 0 {
-		lines = append(lines, "Original IPv4 order: "+strings.Join(order, " < "))
-	}
-
-	return lines
-}
-
-func latestSnapshot(events []diagnostics.Event) *diagnostics.Snapshot {
-	for _, event := range slices.Backward(events) {
-		if event.Snapshot != nil {
-			return event.Snapshot
-		}
-	}
-
-	return nil
-}
-
-func hasEvent(events []diagnostics.Event, types ...string) bool {
-	for _, event := range events {
-		if slices.Contains(types, event.Type) {
-			return true
-		}
-	}
-
-	return false
 }
 
 func captureCompleted(content string) bool {
@@ -287,8 +253,7 @@ func (model captureModel) View() tea.View {
 }
 
 func captureCompletion(content string) time.Time {
-	const marker = "expected completion "
-	_, after, ok := strings.Cut(content, marker)
+	_, after, ok := strings.Cut(content, expectedCompletionMarker)
 	if !ok {
 		return time.Time{}
 	}

@@ -19,48 +19,43 @@ const (
 	megabit = 1e6
 )
 
-// parseCapture decodes a JSON Lines capture. It returns nothing for a text
-// capture, which the viewer then shows as it is.
-func parseCapture(content string) []diagnostics.Event {
-	var events []diagnostics.Event
-	for line := range strings.SplitSeq(content, "\n") {
-		if !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var event diagnostics.Event
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			continue
-		}
-		events = append(events, event)
+// parseCaptureLine decodes one line of a JSON Lines capture. A line of a text
+// capture decodes to nothing, and the viewer then shows the text as it is.
+func parseCaptureLine(line string) (diagnostics.Event, bool) {
+	var event diagnostics.Event
+	if !strings.HasPrefix(line, "{") {
+		return event, false
+	}
+	if err := json.Unmarshal([]byte(line), &event); err != nil {
+		return event, false
 	}
 
-	return events
+	return event, true
 }
 
-// timeline turns the capture into the lines worth reading: what changed
-// between snapshots, and every message, log line and marker in between.
-func timeline(events []diagnostics.Event) []string {
-	var lines []string
-	var previous *diagnostics.Event
-	for i := range events {
-		event := &events[i]
-		stamp := event.Time.UTC().Format(stampLayout)
-		switch event.Type {
-		case diagnostics.EventInitial, diagnostics.EventSample, diagnostics.EventFinal:
-			lines, previous = appendSnapshotChanges(lines, previous, event, stamp)
-		case diagnostics.EventPartialFinal:
-			lines = append(lines, stamp+" "+event.Type+": "+event.Message)
-			lines, previous = appendSnapshotChanges(lines, previous, event, stamp)
-		case diagnostics.EventMarker:
-			lines = append(lines, stamp+" >>> "+event.Message)
-		case diagnostics.EventLog:
-			lines = append(lines, stamp+" log "+logSource(event.Source)+event.Log)
-		case diagnostics.EventStarted, diagnostics.EventCompleted, diagnostics.EventTimeout, diagnostics.EventError, diagnostics.EventFailed:
-			lines = append(lines, stamp+" "+event.Type+": "+event.Message)
-		}
-	}
+// incrementalTimeline turns capture events, one at a time, into the lines
+// worth reading: what changed between snapshots, and every message, log line
+// and marker in between.
+type incrementalTimeline struct {
+	lines                 []string
+	previousSnapshotEvent *diagnostics.Event
+}
 
-	return lines
+func (timeline *incrementalTimeline) appendEvent(event *diagnostics.Event) {
+	stamp := event.Time.UTC().Format(stampLayout)
+	switch event.Type {
+	case diagnostics.EventInitial, diagnostics.EventSample, diagnostics.EventFinal:
+		timeline.lines, timeline.previousSnapshotEvent = appendSnapshotChanges(timeline.lines, timeline.previousSnapshotEvent, event, stamp)
+	case diagnostics.EventPartialFinal:
+		timeline.lines = append(timeline.lines, stamp+" "+event.Type+": "+event.Message)
+		timeline.lines, timeline.previousSnapshotEvent = appendSnapshotChanges(timeline.lines, timeline.previousSnapshotEvent, event, stamp)
+	case diagnostics.EventMarker:
+		timeline.lines = append(timeline.lines, stamp+" >>> "+event.Message)
+	case diagnostics.EventLog:
+		timeline.lines = append(timeline.lines, stamp+" log "+logSource(event.Source)+event.Log)
+	case diagnostics.EventStarted, diagnostics.EventCompleted, diagnostics.EventTimeout, diagnostics.EventError, diagnostics.EventFailed:
+		timeline.lines = append(timeline.lines, stamp+" "+event.Type+": "+event.Message)
+	}
 }
 
 func appendSnapshotChanges(lines []string, previous, event *diagnostics.Event, stamp string) ([]string, *diagnostics.Event) {

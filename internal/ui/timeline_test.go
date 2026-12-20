@@ -27,6 +27,26 @@ func TestTimelineExposesAndRecoversPartialProxy(t *testing.T) {
 	}
 }
 
+func parseCapture(content string) []diagnostics.Event {
+	var events []diagnostics.Event
+	for line := range strings.SplitSeq(content, "\n") {
+		if event, ok := parseCaptureLine(line); ok {
+			events = append(events, event)
+		}
+	}
+
+	return events
+}
+
+func timeline(events []diagnostics.Event) []string {
+	var built incrementalTimeline
+	for index := range events {
+		built.appendEvent(&events[index])
+	}
+
+	return built.lines
+}
+
 func snapshotJSON(t *testing.T) string {
 	t.Helper()
 
