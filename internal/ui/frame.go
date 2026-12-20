@@ -188,7 +188,6 @@ type Wizard struct {
 	pages         []*page
 	before, after int
 	wentBack      bool
-	done          chan struct{}
 }
 
 func wizardForm(pages ...*page) *Wizard {
@@ -314,6 +313,17 @@ func (wizard *Wizard) progress() (int, int) {
 	return step, total
 }
 
+func (wizard *Wizard) outcome() error {
+	switch {
+	case wizard.wentBack:
+		return ErrBack
+	case wizard.Form.State == huh.StateAborted:
+		return huh.ErrUserAborted
+	default:
+		return nil
+	}
+}
+
 // RunForm supplies terminal input, output and execution to the wizard.
 type RunForm func(context.Context, *Wizard) error
 
@@ -354,11 +364,17 @@ type Frame struct {
 	closeX, closeY int
 	leaveX, leaveY int
 	stayX, stayY   int
+
+	activeRunOutcome chan error
+	activeRunEnding  bool
 }
 
-type setWizardMsg struct{ wizard *Wizard }
+type setWizardMsg struct {
+	wizard           *Wizard
+	activeRunOutcome chan error
+}
 
-type wizardDoneMsg struct{}
+type wizardDoneMsg struct{ activeRunOutcome chan error }
 
 // NewFrame wraps wizard in a bordered, resizable Bubble Tea screen.
 func NewFrame(wizard *Wizard, header string) *Frame {
@@ -377,9 +393,9 @@ func (frame *Frame) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		frame.openEntry(msg.entry)
 		return frame, nil
 	case setWizardMsg:
-		return frame, frame.setWizard(msg.wizard)
+		return frame, frame.setWizard(msg.wizard, msg.activeRunOutcome)
 	case wizardDoneMsg:
-		frame.finishWizard()
+		frame.finishWizard(msg.activeRunOutcome)
 
 		return frame, nil
 	case tea.WindowSizeMsg:
@@ -395,19 +411,27 @@ func (frame *Frame) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // setWizard swaps in the next form of the session and lets the box shrink
 // to it.
-func (frame *Frame) setWizard(wizard *Wizard) tea.Cmd {
-	frame.wizard = wizard
+func (frame *Frame) setWizard(wizard *Wizard, activeRunOutcome chan error) tea.Cmd {
+	frame.beginRun(wizard, activeRunOutcome)
 	frame.rows = 0
 	frame.wizard.Form.WithWidth(frame.contentWidth())
 
 	return tea.Batch(frame.wizard.Form.Init(), frame.resize())
 }
 
-func (frame *Frame) finishWizard() {
-	if frame.wizard.done != nil {
-		close(frame.wizard.done)
-		frame.wizard.done = nil
+func (frame *Frame) beginRun(wizard *Wizard, activeRunOutcome chan error) {
+	finishActiveRun := func() tea.Msg { return wizardDoneMsg{activeRunOutcome: activeRunOutcome} }
+	wizard.wentBack = false
+	wizard.Form.SubmitCmd, wizard.Form.CancelCmd = finishActiveRun, finishActiveRun
+	frame.wizard, frame.activeRunOutcome, frame.activeRunEnding = wizard, activeRunOutcome, false
+}
+
+func (frame *Frame) finishWizard(activeRunOutcome chan error) {
+	if frame.activeRunOutcome == nil || activeRunOutcome != frame.activeRunOutcome {
+		return
 	}
+	frame.activeRunOutcome <- frame.wizard.outcome()
+	frame.activeRunOutcome, frame.activeRunEnding = nil, true
 }
 
 func (frame *Frame) handleResize(msg tea.WindowSizeMsg) tea.Cmd {
@@ -713,10 +737,15 @@ func (frame *Frame) escape(armed bool) tea.Cmd {
 
 // goBack ends the current form so the session re-runs the previous one.
 func (frame *Frame) goBack() tea.Cmd {
+	if frame.activeRunEnding {
+		return nil
+	}
+	frame.activeRunEnding = true
 	frame.wizard.wentBack = true
 	frame.observe(EventBack)
+	activeRunOutcome := frame.activeRunOutcome
 
-	return func() tea.Msg { return wizardDoneMsg{} }
+	return func() tea.Msg { return wizardDoneMsg{activeRunOutcome: activeRunOutcome} }
 }
 
 func (frame *Frame) answerQuitPrompt(msg tea.KeyPressMsg) tea.Cmd {
@@ -932,17 +961,15 @@ func (session *Session) Observe(observer Observer) *Session {
 // Run shows the wizard and waits for it to finish, or for ctx to end. The
 // terminal program is started on the first call; Close stops it.
 func (session *Session) Run(ctx context.Context, wizard *Wizard) error {
-	wizard.wentBack = false
-	wizard.done = make(chan struct{})
-	wizard.Form.SubmitCmd = func() tea.Msg { return wizardDoneMsg{} }
-	wizard.Form.CancelCmd = wizard.Form.SubmitCmd
+	activeRunOutcome := make(chan error, 1)
 	if session.program == nil {
-		session.start(wizard)
+		session.start(wizard, activeRunOutcome)
 	} else {
-		session.program.Send(setWizardMsg{wizard: wizard})
+		session.program.Send(setWizardMsg{wizard: wizard, activeRunOutcome: activeRunOutcome})
 	}
 	select {
-	case <-wizard.done:
+	case outcome := <-activeRunOutcome:
+		return outcome
 	case <-ctx.Done():
 		return fmt.Errorf("show the form: %w", ctx.Err())
 	case <-session.finished:
@@ -952,18 +979,11 @@ func (session *Session) Run(ctx context.Context, wizard *Wizard) error {
 
 		return session.err
 	}
-	if wizard.wentBack {
-		return ErrBack
-	}
-	if wizard.Form.State == huh.StateAborted {
-		return huh.ErrUserAborted
-	}
-
-	return nil
 }
 
-func (session *Session) start(wizard *Wizard) {
+func (session *Session) start(wizard *Wizard, activeRunOutcome chan error) {
 	frame := NewFrame(wizard, session.header)
+	frame.beginRun(wizard, activeRunOutcome)
 	frame.observer = session.observer
 	session.program = tea.NewProgram(frame, tea.WithInput(session.input), tea.WithOutput(session.output))
 	session.finished = make(chan struct{})

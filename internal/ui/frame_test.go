@@ -1,8 +1,12 @@
 package ui
 
 import (
+	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -135,5 +139,156 @@ func TestEscapeClosesHelpLikeAnyOtherKey(t *testing.T) {
 	frame.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if frame.quitPrompt {
 		t.Fatal("the escape that closed the help counted as the first of two")
+	}
+}
+
+var shiftTab = tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+
+func backableFrame(t *testing.T) (*Frame, *Wizard, chan error) {
+	t.Helper()
+	first := wizardForm(newPage(huh.NewInput().Key("first"))).steps(1, 1)
+	frame := NewFrame(first, "")
+	frame.Init()
+	frame.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	return frame, first, beginRun(frame, first)
+}
+
+func beginRun(frame *Frame, wizard *Wizard) chan error {
+	activeRunOutcome := make(chan error, 1)
+	frame.Update(setWizardMsg{wizard: wizard, activeRunOutcome: activeRunOutcome})
+
+	return activeRunOutcome
+}
+
+func reportedOutcome(activeRunOutcome chan error) (bool, error) {
+	select {
+	case outcome := <-activeRunOutcome:
+		return true, outcome
+	default:
+		return false, nil
+	}
+}
+
+func assertOutcome(t *testing.T, activeRunOutcome chan error, want error) {
+	t.Helper()
+	reported, outcome := reportedOutcome(activeRunOutcome)
+	if !reported || !errors.Is(outcome, want) {
+		t.Fatalf("outcome %v reported=%t, want %v", outcome, reported, want)
+	}
+}
+
+func assertOpen(t *testing.T, frame *Frame, wizard *Wizard, activeRunOutcome chan error) {
+	t.Helper()
+	reported, outcome := reportedOutcome(activeRunOutcome)
+	if frame.wizard != wizard || reported || wizard.wentBack || wizard.Form.State != huh.StateNormal {
+		t.Fatalf("form finished on its own: shown=%t outcome=%v reported=%t wentBack=%t state=%v", frame.wizard == wizard, outcome, reported, wizard.wentBack, wizard.Form.State)
+	}
+}
+
+func TestSingleBackFinishesTheFormOnce(t *testing.T) {
+	frame, _, activeRunOutcome := backableFrame(t)
+	_, back := frame.Update(shiftTab)
+	finished := back()
+	frame.Update(finished)
+	assertOutcome(t, activeRunOutcome, ErrBack)
+	frame.Update(finished)
+	if reported, outcome := reportedOutcome(activeRunOutcome); reported {
+		t.Fatalf("a repeated finish reported %v again", outcome)
+	}
+}
+
+func TestRepeatedBackLeavesTheNextFormOpen(t *testing.T) {
+	frame, _, activeRunOutcome := backableFrame(t)
+	_, back := frame.Update(shiftTab)
+	_, again := frame.Update(shiftTab)
+	frame.Update(back())
+	assertOutcome(t, activeRunOutcome, ErrBack)
+	next := wizardForm(newPage(huh.NewInput().Key("next"))).steps(0, 2)
+	nextOutcome := beginRun(frame, next)
+	if again != nil {
+		t.Error("a second back on the same form queued another finish")
+		frame.Update(again())
+	}
+	assertOpen(t, frame, next, nextOutcome)
+}
+
+func TestBackThenSubmitLeavesTheNextFormOpen(t *testing.T) {
+	frame, first, activeRunOutcome := backableFrame(t)
+	_, back := frame.Update(shiftTab)
+	submit := first.Form.NextGroup()
+	frame.Update(back())
+	assertOutcome(t, activeRunOutcome, ErrBack)
+	next := wizardForm(newPage(huh.NewInput().Key("next"))).steps(0, 2)
+	nextOutcome := beginRun(frame, next)
+	frame.Update(submit())
+	assertOpen(t, frame, next, nextOutcome)
+}
+
+func TestStaleFinishAfterSubmitLeavesTheNextFormOpen(t *testing.T) {
+	frame, _, _ := backableFrame(t)
+	_, back := frame.Update(shiftTab)
+	frame.Update(back())
+	middle := wizardForm(newPage(huh.NewInput().Key("middle"))).steps(1, 1)
+	middleOutcome := beginRun(frame, middle)
+	submit := middle.Form.NextGroup()
+	frame.Update(submit())
+	if _, lateBack := frame.Update(shiftTab); lateBack != nil {
+		t.Error("a back after the submit queued another finish")
+	}
+	assertOutcome(t, middleOutcome, nil)
+	if middle.wentBack || middle.Form.State != huh.StateCompleted {
+		t.Fatalf("submit did not complete the form: wentBack=%t state=%v", middle.wentBack, middle.Form.State)
+	}
+	last := wizardForm(newPage(huh.NewInput().Key("last"))).steps(1, 1)
+	lastOutcome := beginRun(frame, last)
+	frame.Update(submit())
+	assertOpen(t, frame, last, lastOutcome)
+}
+
+func TestLeavingReportsTheFormAborted(t *testing.T) {
+	frame, _, activeRunOutcome := backableFrame(t)
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	frame.Update(ctrlC)
+	_, cancel := frame.Update(ctrlC)
+	frame.Update(cancel())
+	assertOutcome(t, activeRunOutcome, huh.ErrUserAborted)
+}
+
+func TestSessionRunsBackThenSubmit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	input, keys := io.Pipe()
+	helpOpenedOn := make(chan string, 1)
+	session := NewSession("", input, io.Discard).Observe(func(event Event, question string) {
+		if event == EventHelp {
+			helpOpenedOn <- question
+		}
+	})
+	defer session.Close()
+	press := func(sequence string) {
+		t.Helper()
+		if _, err := io.WriteString(keys, sequence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := wizardForm(newPage(huh.NewInput().Key("first"))).steps(1, 1)
+	backed := make(chan error, 1)
+	go func() { backed <- session.Run(ctx, first) }()
+	press("\x1b[Z")
+	if err := <-backed; !errors.Is(err, ErrBack) {
+		t.Fatalf("shift+tab on the first field returned %v", err)
+	}
+	next := wizardForm(newPage(huh.NewInput().Key("next"))).steps(0, 2)
+	submitted := make(chan error, 1)
+	go func() { submitted <- session.Run(ctx, next) }()
+	for shown := ""; shown != "next"; {
+		press("?")
+		shown = <-helpOpenedOn
+		press("?")
+	}
+	press("\r")
+	if err := <-submitted; err != nil {
+		t.Fatalf("enter on the next form returned %v", err)
 	}
 }
