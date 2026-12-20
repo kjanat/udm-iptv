@@ -262,37 +262,36 @@ test('ignores Go struct tags and strings without tells', () => {
 });
 
 test('ignores string literals in Go test files', () => {
-	/** @type {Record<string, number[]>} */
-	const flaggedLines = {};
-	for (
-		const [path, lines] of /** @type {Array<[string, string[]]>} */ ([
-			['internal/config/config_test.go', [
-				'\t\t{"unquoted words keep inner whitespace", "IPTV_X=a  b \\t\\n", map[string]string{"IPTV_X": "a  b"}},',
-				'\t\t{"hash and semicolon comment lines", "# c\\n  ; c\\n;IPTV_X=1\\n\\t#IPTV_Y=2\\nIPTV_Z=3\\n", map[string]string{"IPTV_Z": "3"}},',
-			]],
-			['internal/proxyinventory/inspect_timeout_budget_test.go', [
-				'\twriteExecutableFakeScript(t, filepath.Join(pathDirectory, "dpkg-query"), "case \\"$*\\" in\\n"+',
-				'\t\t"\'-S "+commands.discoveredImproxyPath+"\') printf \'improxy: %s\\\\n\' \\"$2\\" ;;\\n"+',
-				"\t\t\"'-W -f=${Version} improxy') printf '%s' '\"+fakeImproxyPackageVersion+\"' ;;\\n\"+",
-				'\t\t"*) printf \'dpkg-query: no path found matching pattern %s\\\\n\' \\"$*\\" >&2\\n   exit 1 ;;\\n"+',
-				'\t\t"esac\\n")',
-			]],
-			['internal/installer/package_migration_test.go', [
-				'\thandover := filepath.Join(state, "legacy-network.pending")',
-				'\t\tassertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], "legacy-network.", handover)',
-			]],
-			['internal/service/daemon_test.go', [
-				'\t\t\tt.Fatalf("the netlink %s reader outlived the reconciler of a released record", name)',
-			]],
-			['internal/network/lease_test.go', [
-				'\t\tt.Fatalf("start after the kernel removed a recorded route: %v", err)',
-				'\t\tt.Fatalf("failed delete of a recorded route: %v", err)',
-			]],
-		])
-	) {
-		const patch = `@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n`;
-		flaggedLines[path] = groupsFromPatch(path, patch).map(group => group.start);
-	}
+	const workarounds = new Map([
+		['internal/config/config_test.go', [
+			'\t\t{"unquoted words keep inner whitespace", "IPTV_X=a  b \\t\\n", map[string]string{"IPTV_X": "a  b"}},',
+			'\t\t{"hash and semicolon comment lines", "# c\\n  ; c\\n;IPTV_X=1\\n\\t#IPTV_Y=2\\nIPTV_Z=3\\n", map[string]string{"IPTV_Z": "3"}},',
+		]],
+		['internal/proxyinventory/inspect_timeout_budget_test.go', [
+			'\twriteExecutableFakeScript(t, filepath.Join(pathDirectory, "dpkg-query"), "case \\"$*\\" in\\n"+',
+			'\t\t"\'-S "+commands.discoveredImproxyPath+"\') printf \'improxy: %s\\\\n\' \\"$2\\" ;;\\n"+',
+			"\t\t\"'-W -f=${Version} improxy') printf '%s' '\"+fakeImproxyPackageVersion+\"' ;;\\n\"+",
+			'\t\t"*) printf \'dpkg-query: no path found matching pattern %s\\\\n\' \\"$*\\" >&2\\n   exit 1 ;;\\n"+',
+			'\t\t"esac\\n")',
+		]],
+		['internal/installer/package_migration_test.go', [
+			'\thandover := filepath.Join(state, "legacy-network.pending")',
+			'\t\tassertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], "legacy-network.", handover)',
+		]],
+		['internal/service/daemon_test.go', [
+			'\t\t\tt.Fatalf("the netlink %s reader outlived the reconciler of a released record", name)',
+		]],
+		['internal/network/lease_test.go', [
+			'\t\tt.Fatalf("start after the kernel removed a recorded route: %v", err)',
+			'\t\tt.Fatalf("failed delete of a recorded route: %v", err)',
+		]],
+	]);
+	const flaggedLines = Object.fromEntries(
+		[...workarounds].map(([path, lines]) => {
+			const patch = `@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n`;
+			return [path, groupsFromPatch(path, patch).map(group => group.start)];
+		}),
+	);
 
 	assert.deepEqual(flaggedLines, {
 		'internal/config/config_test.go': [],
