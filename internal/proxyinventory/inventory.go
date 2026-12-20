@@ -14,7 +14,10 @@ import (
 
 const unknownStatus = "unknown"
 
-var errUnavailable = errors.New("unavailable")
+var (
+	errUnavailable      = errors.New("unavailable")
+	inventoriedPrograms = [...]string{config.ProxyImproxy, config.ProxyIgmpproxy}
+)
 
 // Proxy records executable discovery, not a successful runtime health check.
 // Source is system, offline, missing or unknown (a lookup failed).
@@ -45,8 +48,8 @@ func Discover(stateDir string) Inventory {
 }
 
 func discover(stateDir string, lookup func(string) (string, error), offline func(string, string, []string) (string, []string, error)) Inventory {
-	result := make(Inventory, 0, 2)
-	for _, program := range []string{config.ProxyImproxy, config.ProxyIgmpproxy} {
+	result := make(Inventory, 0, len(inventoriedPrograms))
+	for _, program := range inventoriedPrograms {
 		result = append(result, inspect(stateDir, program, lookup, offline))
 	}
 	return result

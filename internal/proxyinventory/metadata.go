@@ -18,17 +18,19 @@ import (
 )
 
 const (
-	queryTimeout       = time.Second
-	inspectTimeout     = 2 * queryTimeout
-	queryOutputLimit   = 16 << 10
-	elfNoteLimit       = 4096
-	elfStringLimit     = 1 << 20
-	elfNoteHeaderSize  = 12
-	elfNotePaddingMask = 3
+	queryTimeout              = time.Second
+	queriesPerProxyInspection = 3
+	perProxyInspectionTimeout = queriesPerProxyInspection * queryTimeout
+	queryOutputLimit          = 16 << 10
+	elfNoteLimit              = 4096
+	elfStringLimit            = 1 << 20
+	elfNoteHeaderSize         = 12
+	elfNotePaddingMask        = 3
 )
 
-// MaximumInspectDuration is the Inspect deadline plus one query WaitDelay.
-const MaximumInspectDuration = inspectTimeout + queryTimeout
+// MaximumInspectDuration is how long Inspect runs when every proxy reaches its
+// inspection deadline and its last query waits one WaitDelay.
+const MaximumInspectDuration = time.Duration(len(inventoriedPrograms)) * (perProxyInspectionTimeout + queryTimeout)
 
 // Feature distinguishes family-level support from a capability observed in
 // this build. Unknown is never interpreted as absent or verified support.
@@ -54,24 +56,26 @@ func familyFeatures(program string) map[string]Feature {
 // -v prints its version and exits (normally with status 1); igmpproxy -h prints
 // help and its version. igmpproxy -v means verbosity and must not be used here.
 func Inspect(ctx context.Context, stateDir string) Inventory {
-	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
-	defer cancel()
 	inventory := Discover(stateDir)
 	for index := range inventory {
-		item := &inventory[index]
-		if !item.Available {
-			continue
-		}
-		if inspectELF(item) {
-			inspectVersion(ctx, stateDir, item, query)
-		} else {
-			item.MetadataErrors = append(item.MetadataErrors, "version query unavailable: information-only flag not identified in binary")
-		}
-		if item.Source == "system" {
-			inspectPackage(ctx, item, query)
+		if inventory[index].Available {
+			inspectAvailableProxyWithinItsOwnTimeout(ctx, stateDir, &inventory[index])
 		}
 	}
 	return inventory
+}
+
+func inspectAvailableProxyWithinItsOwnTimeout(ctx context.Context, stateDir string, item *Proxy) {
+	ctx, cancel := context.WithTimeout(ctx, perProxyInspectionTimeout)
+	defer cancel()
+	if inspectELF(item) {
+		inspectVersion(ctx, stateDir, item, query)
+	} else {
+		item.MetadataErrors = append(item.MetadataErrors, "version query unavailable: information-only flag not identified in binary")
+	}
+	if item.Source == "system" {
+		inspectPackage(ctx, item, query)
+	}
 }
 
 type queryCommand func(context.Context, string, ...string) (string, error)
