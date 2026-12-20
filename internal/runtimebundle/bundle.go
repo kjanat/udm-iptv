@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/filemode"
 )
@@ -27,6 +30,8 @@ const (
 	// maxRuntimeTotalSize bounds the whole preserved bundle.
 	maxRuntimeTotalSize = 64 << 20
 )
+
+var syncDirectoryEntriesToDisk = atomicfile.SyncDirectory
 
 var (
 	errUnsupportedProxy       = errors.New("unsupported proxy")
@@ -62,16 +67,45 @@ func Preserve(stateDir, program, source string) error {
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(root, generation)
-	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
-		if err := os.Rename(stage, target); err != nil {
-			return fmt.Errorf("install runtime generation: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("inspect runtime generation: %w", err)
+	if err := installGeneration(root, stage, generation, files); err != nil {
+		return err
 	}
 
 	return publishGeneration(root, program, generation)
+}
+
+func installGeneration(root, stage, generation string, files map[string]string) error {
+	target := filepath.Join(root, generation)
+	if _, err := os.Stat(target); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect runtime generation: %w", err)
+	}
+	if err := syncStagedRuntimeDirectories(stage, files); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, target); err != nil {
+		return fmt.Errorf("install runtime generation: %w", err)
+	}
+	if err := syncDirectoryEntriesToDisk(root); err != nil {
+		return fmt.Errorf("persist runtime generation: %w", err)
+	}
+
+	return nil
+}
+
+func syncStagedRuntimeDirectories(stage string, files map[string]string) error {
+	directories := map[string]bool{}
+	for name := range files {
+		directories[filepath.Dir(filepath.Join(stage, name))] = true
+	}
+	for _, directory := range slices.Sorted(maps.Keys(directories)) {
+		if err := syncDirectoryEntriesToDisk(directory); err != nil {
+			return fmt.Errorf("persist staged runtime directory: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // Command returns a private runtime invocation when firmware erased the proxy.
@@ -170,6 +204,9 @@ func publishGeneration(root, program, generation string) error {
 	}
 	if err := os.Rename(link, filepath.Join(root, program)); err != nil {
 		return fmt.Errorf("publish runtime link for %s: %w", program, err)
+	}
+	if err := syncDirectoryEntriesToDisk(root); err != nil {
+		return fmt.Errorf("persist runtime link for %s: %w", program, err)
 	}
 
 	return pruneGenerations(root)

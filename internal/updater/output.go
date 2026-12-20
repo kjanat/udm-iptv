@@ -26,10 +26,6 @@ func closeIgnoringError(closer io.Closer) {
 	_ = closer.Close()
 }
 
-func removeIgnoringError(path string) {
-	_ = os.Remove(path)
-}
-
 func removeAllIgnoringError(path string) {
 	_ = os.RemoveAll(path)
 }

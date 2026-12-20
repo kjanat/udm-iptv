@@ -28,11 +28,14 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/verify"
 	"golang.org/x/mod/semver"
 
+	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/filemode"
 	"github.com/kjanat/udm-iptv/internal/installer"
 	"github.com/kjanat/udm-iptv/internal/proxycheck"
 	"github.com/kjanat/udm-iptv/internal/telemetry"
 )
+
+var replaceDownloadedFileAtomicallyFromReader = atomicfile.WriteFromReader
 
 const (
 	upgradeClientTimeout = 30 * time.Second
@@ -842,27 +845,8 @@ func download(ctx context.Context, client *http.Client, address, target string, 
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: %s: %s", errDownloadFailed, displayURL(address), response.Status)
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(target), ".download-*")
-	if err != nil {
-		return fmt.Errorf("create temporary file for %s: %w", target, err)
-	}
-	name := temporary.Name()
-	defer removeIgnoringError(name)
-	if err := temporary.Chmod(mode); err != nil {
-		closeIgnoringError(temporary)
-
-		return fmt.Errorf("set file permissions for %s: %w", target, err)
-	}
-	if _, err := io.Copy(temporary, io.LimitReader(response.Body, releaseAssetLimit)); err != nil {
-		closeIgnoringError(temporary)
-
-		return fmt.Errorf("write %s from %s: %w", target, displayURL(address), err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close temporary file for %s: %w", target, err)
-	}
-	if err := os.Rename(name, target); err != nil {
-		return fmt.Errorf("replace %s: %w", target, err)
+	if err := replaceDownloadedFileAtomicallyFromReader(target, io.LimitReader(response.Body, releaseAssetLimit), mode); err != nil {
+		return fmt.Errorf("save download of %s: %w", displayURL(address), err)
 	}
 
 	return nil

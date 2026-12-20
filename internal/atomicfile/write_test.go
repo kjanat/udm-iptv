@@ -99,6 +99,13 @@ func replacements() []replacement {
 			},
 			mode: filemode.Executable,
 		},
+		{
+			name: "WriteFromReader",
+			replace: func(_ *testing.T, path string, data []byte) error {
+				return WriteFromReader(path, bytes.NewReader(data), filemode.PrivateExecutable)
+			},
+			mode: filemode.PrivateExecutable,
+		},
 	}
 }
 
@@ -628,4 +635,64 @@ func TestCopyOfAnUnreadableSourceLeavesTheTargetAndNoTemporaryFile(t *testing.T)
 	}
 	requireDirectoryEntries(t, directory, "source", "target")
 	requireContent(t, target, []byte("old"))
+}
+
+type readerFailingAfterPartialContent struct {
+	partialContent []byte
+	consumed       bool
+}
+
+func (reader *readerFailingAfterPartialContent) Read(buffer []byte) (int, error) {
+	if reader.consumed {
+		return 0, errInjectedFailure
+	}
+	reader.consumed = true
+
+	return copy(buffer, reader.partialContent), nil
+}
+
+func TestWriteFromReaderFailingSourceLeavesTheTargetAndNoTemporaryFile(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "file")
+	writeFixture(t, path, []byte("old"))
+	source := &readerFailingAfterPartialContent{partialContent: []byte("partial")}
+	if err := WriteFromReader(path, source, filemode.PrivateFile); !errors.Is(err, errInjectedFailure) {
+		t.Fatalf("WriteFromReader with a failing source returned %v, want the injected failure", err)
+	}
+	requireDirectoryEntries(t, directory, "file")
+	requireContent(t, path, []byte("old"))
+}
+
+func TestSyncDirectoryOpensSyncsAndClosesTheDirectory(t *testing.T) {
+	directory := t.TempDir()
+	observer := observeDirectories(t, filepath.Join(directory, "unused"), directoryEvent{})
+	if err := SyncDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	want := []directoryEvent{
+		{operation: "open", path: directory},
+		{operation: "sync", path: directory},
+		{operation: "close", path: directory},
+	}
+	if !slices.Equal(observer.events, want) {
+		t.Fatalf("directory events %+v, want %+v", observer.events, want)
+	}
+}
+
+func TestSyncDirectoryReportsEachDirectoryFailure(t *testing.T) {
+	for _, failing := range []string{"open", "sync", "close"} {
+		t.Run(failing, func(t *testing.T) {
+			directory := t.TempDir()
+			observeDirectories(t, filepath.Join(directory, "unused"), directoryEvent{operation: failing, path: directory})
+			if err := SyncDirectory(directory); !errors.Is(err, errInjectedFailure) {
+				t.Fatalf("failing directory %s returned %v, want the injected failure", failing, err)
+			}
+		})
+	}
+}
+
+func TestSyncDirectoryReportsAMissingDirectory(t *testing.T) {
+	if err := SyncDirectory(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("SyncDirectory of a missing directory returned %v, want ErrNotExist", err)
+	}
 }

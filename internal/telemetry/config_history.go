@@ -19,10 +19,13 @@ import (
 	"github.com/getsentry/sentry-go/attribute"
 	"golang.org/x/sys/unix"
 
+	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/filemode"
 	"github.com/kjanat/udm-iptv/internal/proxyinventory"
 )
+
+var replaceTelemetryResearchStateFileAtomically = atomicfile.Write
 
 const (
 	// researchIdentitySize is the byte length of a random installation ID.
@@ -546,30 +549,12 @@ func loadResearchState(path string) (researchState, error) {
 	return state, nil
 }
 
-func writeResearchState(directory, path string, state researchState) error {
+func writeResearchState(path string, state researchState) error {
 	data, err := json.Marshal(&state)
 	if err != nil {
 		return fmt.Errorf("encode telemetry state: %w", err)
 	}
-	file, err := os.CreateTemp(directory, ".telemetry-research-*")
-	if err != nil {
-		return fmt.Errorf("create telemetry state file: %w", err)
-	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-
-		return fmt.Errorf("write telemetry state: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-
-		return fmt.Errorf("sync telemetry state: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close telemetry state: %w", err)
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	if err := replaceTelemetryResearchStateFileAtomically(path, data, filemode.PrivateFile); err != nil {
 		return fmt.Errorf("replace telemetry state: %w", err)
 	}
 
@@ -597,5 +582,5 @@ func withResearchState(directory string, update func(*researchState) error) erro
 		return err
 	}
 
-	return writeResearchState(directory, path, state)
+	return writeResearchState(path, state)
 }

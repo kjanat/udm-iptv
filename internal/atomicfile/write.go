@@ -60,6 +60,17 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	})
 }
 
+// WriteFromReader atomically replaces path with the content of source.
+func WriteFromReader(path string, source io.Reader, mode os.FileMode) error {
+	return replace(path, mode, func(output io.Writer) error {
+		if _, err := io.Copy(output, source); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
+
+		return nil
+	})
+}
+
 func replace(path string, mode os.FileMode, fill func(io.Writer) error) error {
 	directory := filepath.Dir(path)
 	if err := createParentDirectories(directory); err != nil {
@@ -92,7 +103,7 @@ func replace(path string, mode os.FileMode, fill func(io.Writer) error) error {
 	if err := os.Rename(name, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
-	if err := syncDirectory(directory); err != nil {
+	if err := SyncDirectory(directory); err != nil {
 		return fmt.Errorf("persist replacement of %s: %w", path, err)
 	}
 
@@ -108,7 +119,7 @@ func createParentDirectories(directory string) error {
 		if err := withDirectory(created, setSharedDirectoryMode); err != nil {
 			return err
 		}
-		if err := syncDirectory(filepath.Dir(created)); err != nil {
+		if err := SyncDirectory(filepath.Dir(created)); err != nil {
 			return err
 		}
 	}
@@ -136,7 +147,8 @@ func setSharedDirectoryMode(directory directoryHandle) error {
 	return nil
 }
 
-func syncDirectory(path string) error {
+// SyncDirectory fsyncs the directory at path.
+func SyncDirectory(path string) error {
 	return withDirectory(path, func(directory directoryHandle) error {
 		if err := directory.Sync(); err != nil {
 			return fmt.Errorf("sync: %w", err)
