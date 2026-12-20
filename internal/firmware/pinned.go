@@ -71,9 +71,9 @@ func requestedPinnedCandidates(lookup catalogLookup, requested modelBoard, cutof
 func pinnedPair(pin pinnedBuild, name, image string, latest map[string]catalogRelease) (Pair, bool, error) {
 	from, found := newestRelease(latest)
 	if !found {
-		return Pair{}, false, fmt.Errorf("%w for pinned %s", errCatalogPairRequired, name)
+		return Pair{}, false, fmt.Errorf("%w for %s on track %s", errCatalogPairRequired, name, trackPinned)
 	}
-	// An archived pin stops being an upgrade once releases catch up.
+	// An archived build stops being an upgrade once releases catch up.
 	if compare(from.Version, pin.Version) >= 0 {
 		return Pair{}, false, nil
 	}
@@ -83,7 +83,7 @@ func pinnedPair(pin pinnedBuild, name, image string, latest map[string]catalogRe
 	}}
 	track := PinnedTrack()
 	if err := track.ValidatePair(name, pair.Firmwares); err != nil {
-		return Pair{}, false, fmt.Errorf("validate pinned pair: %w", err)
+		return Pair{}, false, fmt.Errorf("validate %s track pair: %w", trackPinned, err)
 	}
 	pair.From = image + ":" + track.versionTag(name, from.Version)
 	pair.To = image + ":" + track.versionTag(name, pin.Version)

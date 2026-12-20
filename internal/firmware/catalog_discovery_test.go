@@ -161,7 +161,7 @@ func TestDiscoverFindsBoardPairBeyondProductWideEntryLimit(t *testing.T) {
 			}
 			assertUDMProPairIsOldAndNewRelease(t, matrix)
 			if !slices.Contains(server.requestedPlatformFilters(), "UDMPRO") {
-				t.Fatalf("udmpro was never queried with a platform filter: %v", server.requestedPlatformFilters())
+				t.Fatalf("udmpro had no platform-filtered query: %v", server.requestedPlatformFilters())
 			}
 		})
 	}
@@ -257,12 +257,12 @@ func TestDiscoverPinnedTrackQueriesEveryPinnedBoard(t *testing.T) {
 	}
 	for _, pair := range matrix.Include {
 		if pair.Firmwares[0].Version != "5.1.33" || pair.Firmwares[1].Version != "6.0.7" {
-			t.Fatalf("pinned pair = %+v", pair)
+			t.Fatalf("pair = %+v", pair)
 		}
 	}
 	missing := startFakeFirmwareCatalogServer(t, &fakeFirmwareCatalogServer{entries: entries[1:]})
 	if _, err := Discover(t.Context(), http.DefaultClient, missing, testImage, modelAll, cutoff, PinnedTrack(), io.Discard); !errors.Is(err, errCatalogPairRequired) {
-		t.Fatalf("pinned board without a release accepted: %v", err)
+		t.Fatalf("board without a release accepted: %v", err)
 	}
 }
 
@@ -272,18 +272,18 @@ func TestDiscoverReturnsEveryCatalogQueryFailure(t *testing.T) {
 	rejectProductQuery := func(_ string, filtered bool) bool { return !filtered }
 	rejectPlatformQuery := func(_ string, filtered bool) bool { return filtered }
 	for _, test := range []struct {
-		name   string
+		query  string
 		model  string
 		track  Track
 		reject func(string, bool) bool
 	}{
-		{"release all product query", modelAll, ReleaseTrack(), rejectProductQuery},
-		{"release all platform query", modelAll, ReleaseTrack(), rejectPlatformQuery},
-		{"release selected platform query", "udmpro", ReleaseTrack(), rejectPlatformQuery},
-		{"pinned all platform query", modelAll, PinnedTrack(), rejectPlatformQuery},
-		{"pinned selected platform query", "udmpro", PinnedTrack(), rejectPlatformQuery},
+		{"product", modelAll, ReleaseTrack(), rejectProductQuery},
+		{"platform", modelAll, ReleaseTrack(), rejectPlatformQuery},
+		{"platform", "udmpro", ReleaseTrack(), rejectPlatformQuery},
+		{"platform", modelAll, PinnedTrack(), rejectPlatformQuery},
+		{"platform", "udmpro", PinnedTrack(), rejectPlatformQuery},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(test.model+"/"+test.track.latestAlias()+"/"+test.query, func(t *testing.T) {
 			t.Parallel()
 			endpoint := startFakeFirmwareCatalogServer(t, &fakeFirmwareCatalogServer{entries: udmProReleasePair(cutoff), rejectPlatform: test.reject})
 			_, err := Discover(t.Context(), http.DefaultClient, endpoint, testImage, test.model, cutoff, test.track, io.Discard)

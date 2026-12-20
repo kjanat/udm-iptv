@@ -42,16 +42,17 @@ const (
 )
 
 var (
-	errUnknownModel             = errors.New("unknown model")
-	errInvalidImageRepository   = errors.New("invalid image repository")
-	errReleasePairRequired      = errors.New("two firmware releases required")
-	errInvalidReleaseMetadata   = errors.New("invalid firmware metadata")
-	errUnorderedReleases        = errors.New("firmware releases must be distinct and ascending")
-	errCatalogStatus            = errors.New("firmware catalog")
-	errCatalogPairRequired      = errors.New("two firmware releases required on the selected track")
-	errPublishedPairRequired    = errors.New("two published firmware versions required")
-	errCatalogEntryLimitReached = errors.New("firmware catalog response reached its entry limit")
+	errUnknownModel           = errors.New("unknown model")
+	errInvalidImageRepository = errors.New("invalid image repository")
+	errReleasePairRequired    = errors.New("two firmware releases required")
+	errInvalidReleaseMetadata = errors.New("invalid firmware metadata")
+	errUnorderedReleases      = errors.New("firmware releases must be distinct and ascending")
+	errCatalogStatus          = errors.New("firmware catalog")
+	errCatalogPairRequired    = errors.New("two firmware releases required on the selected track")
+	errPublishedPairRequired  = errors.New("two published firmware versions required")
 )
+
+var errCatalogEntryLimitReached = errors.New("firmware catalog response reached its entry limit")
 
 var models = []struct{ Name, Board string }{
 	{"udm", "UDM"},
@@ -238,8 +239,8 @@ func (track Track) ValidatePair(model string, releases []Release) error {
 	return nil
 }
 
-// Discover fetches the latest firmware pairs on track from endpoint and writes
-// one line to log for each catalog entry it skips.
+// Discover fetches the two highest firmware versions per model on track from
+// endpoint and writes one line to log for each catalog entry it skips.
 func Discover(ctx context.Context, client *http.Client, endpoint, image, model string, cutoff time.Time, track Track, log io.Writer) (Matrix, error) {
 	address, err := url.Parse(endpoint)
 	if err != nil {
@@ -316,7 +317,7 @@ func SelectCatalog(reader io.Reader, image, model string, cutoff time.Time, log 
 	return ReleaseTrack().SelectCatalog(reader, image, model, cutoff, log)
 }
 
-// SelectCatalog picks the latest two firmware versions on this track per model
+// SelectCatalog picks the two highest firmware versions on this track per model
 // and writes one line to log for each catalog entry it skips.
 func (track Track) SelectCatalog(reader io.Reader, image, model string, cutoff time.Time, log io.Writer) (Matrix, error) {
 	entries, err := decodeCatalog(reader)
