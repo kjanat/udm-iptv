@@ -1344,9 +1344,9 @@ func TestResetLeaseReportsAFailedDelete(t *testing.T) {
 	}
 }
 
-// A route the kernel lists with its carrier state matches the route the hook
-// installed. A route to the same destination through another gateway leaves
-// the hook's route missing.
+// A kernel listing of a lease route with its carrier state flags matches the
+// lease route. A route to the same destination through another gateway
+// leaves the lease route missing.
 func TestMissingLeaseRoutesMatchesTheKernelListingOfTheHooksRoutes(t *testing.T) {
 	t.Parallel()
 	provider, err := dhcpRoute(7, "213.75.112.0/21", "10.207.96.1", 1007)
@@ -1369,7 +1369,7 @@ func TestMissingLeaseRoutesMatchesTheKernelListingOfTheHooksRoutes(t *testing.T)
 	elsewhere.Gw = net.ParseIP("10.207.96.2").To4()
 	missing := MissingLeaseRoutes([]netlink.Route{onLink, elsewhere}, []netlink.Route{provider, onLink})
 	if len(missing) != 1 || !missing[0].Gw.Equal(provider.Gw) {
-		t.Fatalf("missing = %v; want the route via %s", missing, provider.Gw)
+		t.Fatalf("missing = %v, want the route via %s", missing, provider.Gw)
 	}
 	if missing := MissingLeaseRoutes(nil, nil); len(missing) != 0 {
 		t.Fatalf("a lease without routes reported %v", missing)

@@ -29,8 +29,8 @@ var (
 
 // watchLeaseAddress reports on the returned channel when, for
 // dhcpRecoveryTimeout, link carries none of the hook's addresses in
-// lease.json, lacks a route the hook installed, or lease.json says the hook
-// failed to apply the last lease.
+// lease.json, lacks a route of that lease, or lease.json says the hook failed
+// to apply the last lease.
 func watchLeaseAddress(ctx context.Context, link netlink.Link) (<-chan error, error) {
 	remaining := leaseAddressesOnTheKernelLink(leaseStatePath, link)
 	watch := &leaseAddressWatch{linkIndex: link.Attrs().Index, remaining: remaining, timeout: dhcpRecoveryTimeout, poll: leaseRecordPoll}
@@ -74,7 +74,7 @@ func leaseAddressesOnTheKernelLink(statePath string, link netlink.Link) func() (
 // lease file at statePath that the link still carries. Other addresses on a
 // shared uplink do not count. It returns errLeaseNotApplied when the hook
 // failed to apply the lease in the file, and errIPTVLeaseRouteLost when the
-// link carries a lease address without a route the hook installed.
+// link carries a lease address without a route of the lease.
 func leaseAddressesHeldWithEveryLeaseRoute(statePath string, link leaseLinkState) (int, error) {
 	state, err := readLeaseState(statePath)
 	if errors.Is(err, os.ErrNotExist) {

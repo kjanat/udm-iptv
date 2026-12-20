@@ -15,7 +15,7 @@ import (
 )
 
 // Taking the link down removes its routes and leaves its addresses. The lease
-// watch then finds the lease address without the route the hook installed.
+// watch then finds the lease address without the lease route.
 func TestLeaseWatchFindsTheLeaseRouteTheKernelLinkLostWhileTheAddressStayed(t *testing.T) {
 	enterPrivateRuntime(t)
 	uplink := addUpLink(t, "wan-test")

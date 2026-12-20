@@ -356,7 +356,7 @@ func leaseRouteVia(destination, gateway string) netlink.Route {
 }
 
 // A link taken down and up again holds its addresses and loses its routes.
-// A lease address without a route the hook installed fails the check.
+// A lease address without a route of the lease fails the check.
 func TestLeaseAddressesHeldWithEveryLeaseRouteRejectsALeaseAddressWithoutItsRoute(t *testing.T) {
 	t.Parallel()
 	lease := mustParseLeaseAddress(t, "10.207.101.2/20")
@@ -406,7 +406,7 @@ func TestLeaseWatchEndsTheRunWithTheReasonItLastFailedToFindTheLease(t *testing.
 			select {
 			case err := <-failures:
 				if !errors.Is(err, cause) || errors.Is(err, errIPTVAddressLost) {
-					t.Fatalf("failure = %v; want %v", err, cause)
+					t.Fatalf("failure = %v, want %v", err, cause)
 				}
 			case <-time.After(10 * watchTimeout):
 				t.Fatal("the missing lease was not reported")
