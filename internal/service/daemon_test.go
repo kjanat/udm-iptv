@@ -83,6 +83,120 @@ func TestStaticNetworkRestorationReportsAClosedAddressSubscriptionOnlyWhileRunni
 	}
 }
 
+var (
+	errInjectedAddressSubscription = errors.New("netlink socket refused")
+	errInjectedAddressReceive      = errors.New("receive failed: injected")
+)
+
+// readerShapedLikeNetlinkV131 copies the send and close order of vishvananda/netlink v1.3.1 addrSubscribeAt.
+func readerShapedLikeNetlinkV131(pending int, exited chan<- struct{}) netlinkAddressSubscriber {
+	return func(updates chan<- netlink.AddrUpdate, done <-chan struct{}, options netlink.AddrSubscribeOptions) error {
+		go func() {
+			defer close(exited)
+			defer close(updates)
+			for range pending {
+				updates <- netlink.AddrUpdate{}
+			}
+			<-done
+			options.ErrorCallback(errInjectedAddressReceive)
+		}()
+
+		return nil
+	}
+}
+
+func TestAddressSubscriptionStopsTheReaderBlockedOnAFullBufferAfterTheConsumerReturns(t *testing.T) {
+	t.Parallel()
+	exited := make(chan struct{})
+	consumerReturned := make(chan struct{})
+	_, err := subscribeToAddressChangesThrough(t.Context(), readerShapedLikeNetlinkV131(4*addressUpdateBuffer, exited), func(<-chan netlink.AddrUpdate, chan<- error) {
+		close(consumerReturned)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-consumerReturned
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("the netlink reader stayed blocked after the consumer returned")
+	}
+}
+
+func TestAddressSubscriptionStopsAfterTheReaderClosesTheUpdates(t *testing.T) {
+	t.Parallel()
+	consumerSawTheClose := make(chan struct{})
+	var readerDone <-chan struct{}
+	closingReader := func(updates chan<- netlink.AddrUpdate, done <-chan struct{}, _ netlink.AddrSubscribeOptions) error {
+		readerDone = done
+		close(updates)
+
+		return nil
+	}
+	_, err := subscribeToAddressChangesThrough(t.Context(), closingReader, func(updates <-chan netlink.AddrUpdate, _ chan<- error) {
+		for range updates {
+		}
+		close(consumerSawTheClose)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-consumerSawTheClose
+	select {
+	case <-readerDone:
+	case <-time.After(time.Second):
+		t.Fatal("the reader context stayed open after the consumer returned")
+	}
+}
+
+func TestAddressSubscriptionForwardsReaderFailuresUntilTheContextEnds(t *testing.T) {
+	t.Parallel()
+	exited := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	failures, err := subscribeToAddressChangesThrough(ctx, readerShapedLikeNetlinkV131(0, exited), func(updates <-chan netlink.AddrUpdate, _ chan<- error) {
+		for range updates {
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("the netlink reader outlived the context")
+	}
+	if err := <-failures; !errors.Is(err, errInjectedAddressReceive) {
+		t.Fatalf("failure = %v, want %v", err, errInjectedAddressReceive)
+	}
+}
+
+func TestAddressSubscriptionFailureStopsTheReaderContextAndSkipsTheConsumer(t *testing.T) {
+	t.Parallel()
+	var readerDone <-chan struct{}
+	refusingSubscriber := func(_ chan<- netlink.AddrUpdate, done <-chan struct{}, _ netlink.AddrSubscribeOptions) error {
+		readerDone = done
+
+		return errInjectedAddressSubscription
+	}
+	consumed := false
+	failures, err := subscribeToAddressChangesThrough(t.Context(), refusingSubscriber, func(<-chan netlink.AddrUpdate, chan<- error) {
+		consumed = true
+	})
+	if !errors.Is(err, errInjectedAddressSubscription) || failures != nil {
+		t.Fatalf("subscription = (%v, %v), want (nil, %v)", failures, err, errInjectedAddressSubscription)
+	}
+	select {
+	case <-readerDone:
+	default:
+		t.Fatal("a refused subscription left its reader context open")
+	}
+	if consumed {
+		t.Fatal("a refused subscription ran its consumer")
+	}
+}
+
 func TestParseUintHandlesSystemdRestartCounter(t *testing.T) {
 	t.Parallel()
 	if got := ParseCounter(uint32(7)); got != 7 {

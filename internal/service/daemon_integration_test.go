@@ -350,6 +350,52 @@ func TestStaticReconcilerRefusesUnmarkedRoutesAfterTheFirstStartWroteItsMarker(t
 	}
 }
 
+func TestStaticReconcilerStopsItsNetlinkAddressReaderAfterTheRecordIsReleased(t *testing.T) {
+	enterPrivateRuntime(t)
+	link := addUpLink(t, "wan-test")
+	value := config.Config{WAN: config.WAN{Interface: "wan-test", StaticAddress: reconcilerStaticAddress, StaticRoutes: []string{reconcilerConfiguredRoute}}}
+	addressing, err := value.WAN.Addressing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := loadStaticRecord(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.release(func(*network.StaticOwnership) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	readersBeforeTheReconcilerStarts := countNetlinkAddressReaderGoroutines()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, err := (&Daemon{StateDir: t.TempDir()}).startStaticReconciler(ctx, value, addressing, claimedNetwork{link: link, static: record}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 * addressUpdateBuffer {
+		if err := netlink.AddrAdd(link, mustAddress(t, reconcilerFirmwareAddress)); err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.AddrDel(link, mustAddress(t, reconcilerFirmwareAddress)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel()
+	deadline := time.Now().Add(daemonWait)
+	for countNetlinkAddressReaderGoroutines() != readersBeforeTheReconcilerStarts {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d netlink address readers outlived the reconciler, want %d", countNetlinkAddressReaderGoroutines(), readersBeforeTheReconcilerStarts)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func countNetlinkAddressReaderGoroutines() int {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+
+	return bytes.Count(stacks, []byte("github.com/vishvananda/netlink.addrSubscribeAt.func"))
+}
+
 func waitAddresses(t *testing.T, link netlink.Link, want []string) {
 	t.Helper()
 	deadline := time.Now().Add(daemonWait)

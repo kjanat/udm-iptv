@@ -584,24 +584,43 @@ func (application *Daemon) firstStart(name string) (bool, func() error) {
 }
 
 func (application *Daemon) startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
-	updates, failures, err := subscribeToNetlinkAddressChanges(ctx)
-	if err != nil {
-		return nil, err
+	return subscribeToNetlinkAddressChanges(ctx, func(updates <-chan netlink.AddrUpdate, failures chan<- error) {
+		application.restoreStaticNetwork(ctx, value, addressing, claimed, updates, failures)
+	})
+}
+
+type netlinkAddressSubscriber func(updates chan<- netlink.AddrUpdate, done <-chan struct{}, options netlink.AddrSubscribeOptions) error
+
+type netlinkAddressChangeConsumer func(updates <-chan netlink.AddrUpdate, failures chan<- error)
+
+func subscribeToNetlinkAddressChanges(ctx context.Context, consume netlinkAddressChangeConsumer) (<-chan error, error) {
+	return subscribeToAddressChangesThrough(ctx, netlink.AddrSubscribeWithOptions, consume)
+}
+
+func subscribeToAddressChangesThrough(ctx context.Context, subscribe netlinkAddressSubscriber, consume netlinkAddressChangeConsumer) (<-chan error, error) {
+	failures := make(chan error, 1)
+	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
+	readerContext, stopReader := context.WithCancel(ctx)
+	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
+	if err := subscribe(updates, readerContext.Done(), options); err != nil {
+		stopReader()
+
+		return nil, fmt.Errorf("subscribe to address changes: %w", err)
 	}
-	go application.restoreStaticNetwork(ctx, value, addressing, claimed, updates, failures)
+	go func() {
+		defer stopReaderAndDrainUpdatesUntilTheReaderCloses(stopReader, updates)
+		consume(updates, failures)
+	}()
 
 	return failures, nil
 }
 
-func subscribeToNetlinkAddressChanges(ctx context.Context) (<-chan netlink.AddrUpdate, chan error, error) {
-	failures := make(chan error, 1)
-	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
-	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
-	if err := netlink.AddrSubscribeWithOptions(updates, ctx.Done(), options); err != nil {
-		return nil, nil, fmt.Errorf("subscribe to address changes: %w", err)
+// The vishvananda/netlink v1.3.1 reader sends each update without watching
+// done and closes updates when it exits.
+func stopReaderAndDrainUpdatesUntilTheReaderCloses(stopReader context.CancelFunc, updates <-chan netlink.AddrUpdate) {
+	stopReader()
+	for range updates {
 	}
-
-	return updates, failures, nil
 }
 
 func reportAddressSubscriptionClosedUnlessContextEnded(ctx context.Context, failures chan<- error) {
