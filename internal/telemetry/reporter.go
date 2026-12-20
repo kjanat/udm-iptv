@@ -131,6 +131,7 @@ type Reporter struct {
 	networkIdentity   *NetworkIdentity
 	networkIdentityAt time.Time
 	outputTails       map[string]*outputTail
+	savedLogsOptOut   logsOptOutParsedFromTheSavedConfiguration
 	warnings          map[string]warningRecord
 	deliveryMu        sync.Mutex
 	deliveryCounts    map[string]uint64

@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"io"
+	"os"
 	"slices"
 	"sync"
 
@@ -78,8 +79,31 @@ func (r *Reporter) logsEnabled() bool {
 	if r.configPath == "" {
 		return true
 	}
-	value, err := config.Load(r.configPath)
-	return err == nil && value.Telemetry.RemoteReportingConsented() && value.Telemetry.Logs
+	return !r.savedLogsOptOut.optedOutAfterParsingTheConfigurationFileWhenItChanged(r.configPath)
+}
+
+type logsOptOutParsedFromTheSavedConfiguration struct {
+	mu                                       sync.Mutex
+	configurationFileWhenLastParsed          os.FileInfo
+	logsOptedOutInTheLastParsedConfiguration bool
+}
+
+func (optOut *logsOptOutParsedFromTheSavedConfiguration) optedOutAfterParsingTheConfigurationFileWhenItChanged(path string) bool {
+	optOut.mu.Lock()
+	defer optOut.mu.Unlock()
+	observed, err := os.Stat(path)
+	if err != nil || configurationFileUnchangedSinceItWasLastParsed(optOut.configurationFileWhenLastParsed, observed) {
+		return optOut.logsOptedOutInTheLastParsedConfiguration
+	}
+	optOut.configurationFileWhenLastParsed = observed
+	if value, err := config.Load(path); err == nil {
+		optOut.logsOptedOutInTheLastParsedConfiguration = !value.Telemetry.RemoteReportingConsented() || !value.Telemetry.Logs
+	}
+	return optOut.logsOptedOutInTheLastParsedConfiguration
+}
+
+func configurationFileUnchangedSinceItWasLastParsed(parsed, observed os.FileInfo) bool {
+	return parsed != nil && os.SameFile(parsed, observed) && parsed.Size() == observed.Size() && parsed.ModTime().Equal(observed.ModTime())
 }
 
 func (r *Reporter) outputAttachments() []*sentry.Attachment {
