@@ -680,7 +680,7 @@ func TestLoadRejectsAnUnknownKeyInEverySectionAndNamesTheKeyAndTheFile(t *testin
 	}
 }
 
-func TestLoadAcceptsTheConfigurationFileThatTheFirstV5PreviewSaved(t *testing.T) {
+func TestLoadAcceptsTheFirstV5PreviewConfigurationFile(t *testing.T) {
 	t.Parallel()
 	path := writeConfigurationFileForTest(t, `{
   "profile": "kpn",
@@ -712,7 +712,7 @@ func TestLoadAcceptsTheConfigurationFileThatTheFirstV5PreviewSaved(t *testing.T)
 	}
 }
 
-func TestDecodeAcceptsEveryKeyThatSaveWrites(t *testing.T) {
+func TestDecodeAcceptsTheJSONOfAFullySetConfiguration(t *testing.T) {
 	t.Parallel()
 	everyFieldSet := Config{
 		Profile: "custom",
@@ -734,7 +734,7 @@ func TestDecodeAcceptsEveryKeyThatSaveWrites(t *testing.T) {
 	}
 	decoded, err := decodeConfig(data)
 	if err != nil {
-		t.Fatalf("a key that Save writes was rejected: %v", err)
+		t.Fatalf("decodeConfig rejected the JSON of a fully set configuration: %v", err)
 	}
 	if !reflect.DeepEqual(decoded, everyFieldSet) {
 		t.Fatalf("decoded %+v, want %+v", decoded, everyFieldSet)
