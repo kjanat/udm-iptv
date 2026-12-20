@@ -143,7 +143,7 @@ func TestLegacyNetworkMigrationAdoptsWhenTheNameIsReused(t *testing.T) {
 
 func TestLegacyNetworkMigrationAdoptsVLANWrittenWithSurroundingWhitespace(t *testing.T) {
 	t.Parallel()
-	plan := legacyNetworkPlan(t, strings.Replace(legacyNetworkConfig, "IPTV_WAN_VLAN=4\n", "export IPTV_WAN_VLAN=\"4 \"\n", 1))
+	plan := legacyNetworkPlan(t, strings.Replace(legacyNetworkConfig, "IPTV_WAN_VLAN=4\n", "IPTV_WAN_VLAN=\"4 \"\n", 1))
 	vlan := legacyTestVLAN()
 	handover, err := inspectLegacyNetwork(plan, legacyTestLinks(t, vlan))
 	if err != nil || handover.link != vlan || !handover.adopt {

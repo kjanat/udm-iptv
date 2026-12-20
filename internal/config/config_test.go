@@ -414,49 +414,30 @@ IPTV_IGMPPROXY_IGMP_VERSION='3'
 	}
 }
 
-func TestImportLegacyTrailingComments(t *testing.T) {
+func TestImportV4ConfigurationWrittenWithSystemdEnvironmentFileSyntax(t *testing.T) {
 	t.Parallel()
-	legacy := filepath.Join(t.TempDir(), "udm-iptv.conf")
-	content := `IPTV_WAN_INTERFACE="eth8" # selected WAN
-IPTV_WAN_VLAN=4 # IPTV VLAN
-IPTV_LAN_INTERFACES='br0' # home LAN
-IPTV_WAN_DHCP_OPTIONS="-V IPTV#RG" # hash belongs to the vendor ID
-IPTV_IGMPPROXY_PROGRAM=improxy # selected daemon
-`
-	if err := atomicfile.Write(legacy, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
+	value := importLegacyString(t, "# udm-iptv\r\n"+
+		"IPTV_WAN_INTERFACE = eth8\r\n"+
+		"IPTV_WAN_VLAN=\"4\"\r\n"+
+		"IPTV_WAN_RANGES=198.51.100.0/24 203.0.113.0/24\r\n"+
+		"IPTV_LAN_INTERFACES=br0\r\n"+
+		"export IPTV_IGMPPROXY_PROGRAM=improxy\r\n"+
+		"IPTV_WAN_DHCP_OPTIONS=\"-V IPTV#RG\" # vendor\r\n")
+	if value.WAN.Interface != "eth8" || value.WAN.VLAN != 4 || !slices.Equal(value.LAN.Interfaces, []string{"br0"}) {
+		t.Fatalf("WAN or LAN settings = %+v, %q", value.WAN, value.LAN.Interfaces)
 	}
-	value, err := ImportLegacy(legacy)
-	if err != nil {
-		t.Fatal(err)
+	if !slices.Equal(value.WAN.NATDestinations, []string{"198.51.100.0/24", "203.0.113.0/24"}) {
+		t.Fatalf("NAT destinations = %q", value.WAN.NATDestinations)
 	}
-	if value.WAN.Interface != "eth8" || value.WAN.VLAN != 4 || !value.WAN.DHCP || !slices.Equal(value.LAN.Interfaces, []string{"br0"}) {
-		t.Fatalf("comments changed imported network settings: %+v", value)
+	if value.Proxy.Program != ProxyIgmpproxy {
+		t.Fatalf("proxy = %q, want the igmpproxy default for an export line", value.Proxy.Program)
 	}
-	if !slices.Equal(value.WAN.DHCPOptions, []string{"-V", "IPTV#RG"}) {
-		t.Fatalf("quoted hash changed: %q", value.WAN.DHCPOptions)
+	if !slices.Equal(value.WAN.DHCPOptions, []string{"-V", "IPTV#RG#", "vendor"}) {
+		t.Fatalf("DHCP options = %q", value.WAN.DHCPOptions)
 	}
 }
 
-func TestLegacyCommentsPreserveQuotedAndEscapedHashes(t *testing.T) {
-	t.Parallel()
-	for raw, want := range map[string]string{
-		`4 # comment`:                "4",
-		`'inside # value' # comment`: "inside # value",
-		`"inside # value" # comment`: "inside # value",
-		`prefix#value # comment`:     "prefix#value",
-		`#value`:                     "#value",
-		`prefix\ #value # comment`:   `prefix #value`,
-		`"quoted"#value`:             "quoted#value",
-	} {
-		values, err := parseLegacyAssignments("IPTV_VALUE=" + raw)
-		if err != nil || values["IPTV_VALUE"] != want {
-			t.Errorf("%q: got %q, %v; want %q", raw, values["IPTV_VALUE"], err, want)
-		}
-	}
-}
-
-func TestImportV4ShellConfigurationReadsVLANNumberWithSurroundingWhitespace(t *testing.T) {
+func TestImportV4ConfigurationReadsVLANNumberWithSurroundingWhitespace(t *testing.T) {
 	t.Parallel()
 	for raw, want := range map[string]int{
 		`"4 "`:    4,
@@ -474,17 +455,24 @@ func TestImportV4ShellConfigurationReadsVLANNumberWithSurroundingWhitespace(t *t
 	}
 }
 
-func TestImportV4ShellConfigurationRejectsVLANThatIsNotAWholeNumber(t *testing.T) {
+func TestImportV4ConfigurationRejectsVLANThatIsNotAWholeNumber(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"four", "4x", "0x4", "4 4", "99999999999999999999"} {
+	for line, raw := range map[string]string{
+		`"four"`:               "four",
+		`4x`:                   "4x",
+		`'0x4'`:                "0x4",
+		`4 4`:                  "4 4",
+		`4 # IPTV VLAN`:        "4 # IPTV VLAN",
+		`99999999999999999999`: "99999999999999999999",
+	} {
 		path := filepath.Join(t.TempDir(), "udm-iptv.conf")
-		content := "IPTV_WAN_INTERFACE=eth8\nIPTV_WAN_VLAN=\"" + raw + "\"\nIPTV_WAN_RANGES=213.75.0.0/16\n"
+		content := "IPTV_WAN_INTERFACE=eth8\nIPTV_WAN_VLAN=" + line + "\nIPTV_WAN_RANGES=213.75.0.0/16\n"
 		if err := atomicfile.Write(path, []byte(content), filemode.PrivateFile); err != nil {
 			t.Fatal(err)
 		}
 		_, err := ImportLegacy(path)
 		if !errors.Is(err, errV4ShellValueIsNotAWholeNumber) {
-			t.Errorf("IPTV_WAN_VLAN=%q: error = %v, want %v", raw, err, errV4ShellValueIsNotAWholeNumber)
+			t.Errorf("IPTV_WAN_VLAN=%s: error = %v, want %v", line, err, errV4ShellValueIsNotAWholeNumber)
 			continue
 		}
 		if want := `IPTV_WAN_VLAN="` + raw + `"`; !strings.Contains(err.Error(), want) {
@@ -493,98 +481,59 @@ func TestImportV4ShellConfigurationRejectsVLANThatIsNotAWholeNumber(t *testing.T
 	}
 }
 
-func TestImportV4ShellConfigurationAcceptsExportedAssignments(t *testing.T) {
-	t.Parallel()
-	value := importLegacyString(t, `export IPTV_WAN_INTERFACE=eth8
-  export	IPTV_WAN_VLAN="4"
-export IPTV_WAN_VLAN_INTERFACE='iptv4' # VLAN name
-export IPTV_WAN_RANGES="213.75.0.0/16"
-export IPTV_LAN_INTERFACES=br0
-`)
-	if value.WAN.Interface != "eth8" || value.WAN.VLAN != 4 || value.WAN.VLANInterface != "iptv4" {
-		t.Fatalf("exported WAN settings lost: %+v", value.WAN)
-	}
-	if !slices.Equal(value.WAN.NATDestinations, []string{"213.75.0.0/16"}) || !slices.Equal(value.LAN.Interfaces, []string{"br0"}) {
-		t.Fatalf("exported ranges or LAN interfaces lost: %+v", value)
-	}
-}
-
-func TestParseV4ShellAssignmentsFollowsPOSIXQuoting(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct{ name, line, want string }{
-		{"double-quoted dollar", `"-V \$IPTV"`, "-V $IPTV"},
-		{"double-quoted backquote", "\"a\\`b\"", "a`b"},
-		{"double-quoted quote", `"a\"b"`, `a"b`},
-		{"double-quoted backslash", `"a\\b"`, `a\b`},
-		{"double-quoted line continuation", "\"a\\\nb\"", "ab"},
-		{"double-quoted ordinary backslash", `"a\nb"`, `a\nb`},
-		{"double-quoted newline", "\"a\nb\"", "a\nb"},
-		{"single-quoted escapes stay literal", `'a\$b\'`, `a\$b\`},
-		{"single-quoted newline", "'a\nb'", "a\nb"},
-		{"unquoted escape", `a\$b`, "a$b"},
-		{"unquoted line continuation", "a\\\nb", "ab"},
-		{"unquoted backslash at end of file", `a\`, `a\`},
-		{"concatenated quoting", `"a"'b'c`, "abc"},
-		{"empty", "", ""},
-		{"empty double quotes", `""`, ""},
-		{"surrounding blanks", "x \t", "x"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			values, err := parseLegacyAssignments(" \tIPTV_VALUE=" + test.line)
-			if err != nil || values["IPTV_VALUE"] != test.want {
-				t.Fatalf("%q: got %q, %v, want %q", test.line, values["IPTV_VALUE"], err, test.want)
-			}
-		})
-	}
-}
-
-func TestParseV4ShellAssignmentsSkipsLinesThatAssignNothing(t *testing.T) {
-	t.Parallel()
-	values, err := parseLegacyAssignments(`# comment
-   # indented comment
-
-echo hello
-export
-IPTV_SPACED = 1
-export IPTV_NAME_ONLY
-exportIPTV_GLUED=1
-OTHER_SETTING=a b
-OTHER_QUOTED="$(touch marker)"
-IPTV_KEPT=first
-IPTV_KEPT=last
-`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := map[string]string{"IPTV_KEPT": "last"}; !reflect.DeepEqual(values, want) {
-		t.Fatalf("assignments = %q, want %q", values, want)
-	}
-	for _, text := range []string{"export", "export IPTV_NAME_AT_END_OF_FILE"} {
-		if values, err := parseLegacyAssignments(text); err != nil || len(values) != 0 {
-			t.Errorf("%q: assignments = %q, %v, want none", text, values, err)
-		}
-	}
-}
-
-func TestParseV4ShellAssignmentsRejectsMalformedValues(t *testing.T) {
+func TestParseV4ConfigurationLikeSystemd247EnvironmentFile(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, text string
-		want       error
+		want       map[string]string
 	}{
-		{"unterminated single quote", "IPTV_VALUE='a\nIPTV_NEXT=b\n", errV4ShellValueHasUnterminatedQuote},
-		{"unterminated double quote", "IPTV_VALUE=\"a\n", errV4ShellValueHasUnterminatedQuote},
-		{"escaped closing double quote", `IPTV_VALUE="a\"`, errV4ShellValueHasUnterminatedQuote},
-		{"unterminated quote in another setting", "OTHER_SETTING='a\n", errV4ShellValueHasUnterminatedQuote},
-		{"command words after the value", "IPTV_WAN_RANGES=213.75.0.0/16 217.166.0.0/16\n", errV4ShellValueHasCommandWordsAfterIt},
+		{"unquoted words keep inner whitespace", "IPTV_X=a  b \t\n", map[string]string{"IPTV_X": "a  b"}},
+		{"whitespace around the equals sign", " \tIPTV_X \t= \t v\n", map[string]string{"IPTV_X": "v"}},
+		{"CRLF line endings", "IPTV_A=a\r\nIPTV_B=\"b\"\r\nIPTV_C='c'\r\n", map[string]string{"IPTV_A": "a", "IPTV_B": "b", "IPTV_C": "c"}},
+		{"carriage return ends a line", "IPTV_A=a\rIPTV_B=b", map[string]string{"IPTV_A": "a", "IPTV_B": "b"}},
+		{"export makes an invalid name", "export IPTV_X=1\nexport\tIPTV_Y=2\nIPTV_Z=3\n", map[string]string{"IPTV_Z": "3"}},
+		{"invalid names", "IPTV_X Y=1\nIPTV-X=2\n9IPTV=3\n=IPTV_X=4\n", map[string]string{}},
+		{"hash after a value", "IPTV_A=4 # c\nIPTV_B=\"a # b\" # c\nIPTV_C=#v\nIPTV_D=a\\ #b\n", map[string]string{"IPTV_A": "4 # c", "IPTV_B": "a # b# c", "IPTV_C": "#v", "IPTV_D": "a #b"}},
+		{"hash and semicolon comment lines", "# c\n  ; c\n;IPTV_X=1\n\t#IPTV_Y=2\nIPTV_Z=3\n", map[string]string{"IPTV_Z": "3"}},
+		{"backslash continues a comment", "# c \\\nIPTV_X=1\n#\\\\\nIPTV_Y=2\n", map[string]string{"IPTV_Y": "2"}},
+		{"quoted segments join", `IPTV_X="a" 'b'  c`, map[string]string{"IPTV_X": "abc"}},
+		{"quotes inside an unquoted value", `IPTV_X=a"b"'c'`, map[string]string{"IPTV_X": `a"b"'c'`}},
+		{"double-quoted escapes", "IPTV_X=\"\\$\\`\\\"\\\\\\n\"", map[string]string{"IPTV_X": "$`\"\\\\n"}},
+		{"double-quoted continuation", "IPTV_X=\"a\\\nb\"", map[string]string{"IPTV_X": "ab"}},
+		{"single quotes are literal", `IPTV_X='a\$b\'`, map[string]string{"IPTV_X": `a\$b\`}},
+		{"quoted newlines", "IPTV_X=\"a\nb\"\nIPTV_Y='c\nd'\n", map[string]string{"IPTV_X": "a\nb", "IPTV_Y": "c\nd"}},
+		{"unquoted escapes", `IPTV_X=a\$b\ `, map[string]string{"IPTV_X": "a$b "}},
+		{"unquoted continuation", "IPTV_X=a\\\nb\nIPTV_Y=c\\\r\nd\n", map[string]string{"IPTV_X": "ab", "IPTV_Y": "c"}},
+		{"backslash at end of file", `IPTV_X=a\`, map[string]string{"IPTV_X": "a"}},
+		{"backslash right after the equals sign", "IPTV_X=\\ a\nIPTV_Y=\\\nb\n", map[string]string{"IPTV_X": " a", "IPTV_Y": "b"}},
+		{"double-quoted backslash at end of file", `IPTV_X="a\`, map[string]string{"IPTV_X": "a"}},
+		{"unterminated quote runs to end of file", "IPTV_X=\"a\nIPTV_Y=b\n", map[string]string{"IPTV_X": "a\nIPTV_Y=b\n"}},
+		{"unterminated single quote at end of file", "IPTV_X='a", map[string]string{"IPTV_X": "a"}},
+		{"leading whitespace in a value", "IPTV_X=   v", map[string]string{"IPTV_X": "v"}},
+		{"empty values", "IPTV_A=\nIPTV_B=\"\"\nIPTV_C=", map[string]string{"IPTV_A": "", "IPTV_B": "", "IPTV_C": ""}},
+		{"lines without an equals sign", "IPTV_X\nIPTV_Y", map[string]string{}},
+		{"later assignment wins", "IPTV_X=first\nIPTV_X=last\n", map[string]string{"IPTV_X": "last"}},
+		{"other settings", "OTHER=\"$(touch marker)\"\nIPTV_X=1\n", map[string]string{"IPTV_X": "1"}},
+		{"control characters drop the assignment", "IPTV_A=good\nIPTV_A=\"x\x01\"\nIPTV_B=\"t\tn\nok\"\nIPTV_C=\"c\\\r\"\nIPTV_D='d\re'\nIPTV_E=\"\x7f\"\n", map[string]string{"IPTV_B": "t\tn\nok"}},
+		{"NUL ends the file", "IPTV_X=a\x00b\nIPTV_Y=c\n", map[string]string{"IPTV_X": "a"}},
+		{"invalid UTF-8 outside assignments", "# \xff\nIPTV_\xff\nIPTV_X=é\n", map[string]string{"IPTV_X": "é"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := parseLegacyAssignments(test.text); !errors.Is(err, test.want) {
-				t.Fatalf("error = %v, want %v", err, test.want)
+			values, err := parseLegacyAssignments(test.text)
+			if err != nil || !reflect.DeepEqual(values, test.want) {
+				t.Fatalf("%q: got %q, %v, want %q", test.text, values, err, test.want)
 			}
 		})
+	}
+}
+
+func TestParseV4ConfigurationRejectsInvalidUTF8LikeSystemd247(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"IPTV_X=\xff\n", "IPTV_\xff=1\n", "OTHER='\xc0\xaf'\n", "IPTV_X=\"\xed\xa0\x80\"\n", "IPTV_X=\uFFFE\n", "IPTV_X=\uFDD0\n", "IPTV_X=\U0010FFFF\n", "IPTV_X=\xff"} {
+		if _, err := parseLegacyAssignments(text); !errors.Is(err, errV4EnvironmentFileHasInvalidUTF8) {
+			t.Errorf("%q: error = %v, want %v", text, err, errV4EnvironmentFileHasInvalidUTF8)
+		}
 	}
 }
 
