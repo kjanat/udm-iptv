@@ -50,7 +50,11 @@ jobs:
               test: "TestProxy(StateFailureReapsProcess|StateAndStop|LaunchTerminalReleaseFailureRemovesTheRuntimeState|LaunchStateWriteFailureFinishesTheOutput|LaunchStopRemovesTheRuntimeState)",
               privileged: false,
             }
-          - { package: service, test: "TestSystemd(Lifecycle|PauseFailureRestoresService)", privileged: true }
+          - {
+              package: service,
+              test: "TestSystemd(Lifecycle|PauseFailureRestoresService|StopEndsTheDaemonServiceWithoutACrashClassification|RestartEndsThePreviousDaemonRunWithoutACrashClassification|ProxyExitWhileTheDaemonServiceRunsFailsTheUnit|SIGTERMToTheWholeControlGroupStopsTheDaemonServiceWithoutACrashClassification)",
+              privileged: true,
+            }
           - { package: service, test: "TestSecondDaemonCannotTakeTheIPTVNetwork", privileged: true }
           - {
               package: service,
