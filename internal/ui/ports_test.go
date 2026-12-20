@@ -160,8 +160,8 @@ func TestWANPortsOrderedByPublicAddressLinkNameAndVLAN(t *testing.T) {
 		{Name: "eth1", Description: "disconnected"},
 		{Name: "eth2", Description: "connected", Addresses: []string{"192.168.1.1/24"}},
 		{Name: "eth3", Description: "link status unknown"},
-		{Name: "ppp1", Description: "disconnected", Addresses: []string{"198.51.100.2/32"}},
-		{Name: "ppp0", Description: "connected", Addresses: []string{"2001:db8::2/64"}},
+		{Name: "ppp1", Description: "disconnected", Addresses: []string{"195.121.94.212/32"}},
+		{Name: "ppp0", Description: "connected", Addresses: []string{"2a02:a440::2/64"}},
 	}
 	names := make([]string, 0, len(ports))
 	for _, port := range orderedWANPorts(ports) {
@@ -177,7 +177,7 @@ func TestWANPublicFilterShortcut(t *testing.T) {
 	current := "eth8"
 	groups, selected := wanGroups(&current, []Port{
 		{Name: "eth8", Addresses: []string{"192.168.1.2/24"}},
-		{Name: "ppp0", Addresses: []string{"198.51.100.2/32"}},
+		{Name: "ppp0", Addresses: []string{"195.121.94.212/32"}},
 	})
 	frame := NewFrame(wizardForm(groups...), "")
 	frame.Init()
@@ -190,6 +190,37 @@ func TestWANPublicFilterShortcut(t *testing.T) {
 	frame.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
 	if view = frame.View().Content; !strings.Contains(view, "eth8") || !strings.Contains(view, "ppp0") {
 		t.Fatalf("toggle did not restore interfaces:\n%s", view)
+	}
+}
+
+func TestWANPortBehindCarrierGradeNATRanksBelowPubliclyReachablePort(t *testing.T) {
+	ports := []Port{
+		{Name: "eth9", Description: "disconnected", Addresses: []string{"195.121.94.212/32"}},
+		{Name: "eth8", Description: "connected", Addresses: []string{"100.64.3.9/10"}},
+	}
+	names := make([]string, 0, len(ports))
+	for _, port := range orderedWANPorts(ports) {
+		names = append(names, port.Name)
+	}
+	if want := []string{"eth9", "eth8"}; !slices.Equal(names, want) {
+		t.Fatalf("port ordering = %q, want %q", names, want)
+	}
+}
+
+func TestWANPublicFilterHidesPortsWithSpecialPurposeAddressesOnly(t *testing.T) {
+	current := "eth9"
+	groups, selected := wanGroups(&current, []Port{
+		{Name: "eth8", Addresses: []string{"100.64.3.9/10"}},
+		{Name: "eth9", Addresses: []string{"192.0.2.1/24", "2001:db8::1/64", "198.18.0.1/15"}},
+		{Name: "ppp0", Addresses: []string{"195.121.94.212/32"}},
+	})
+	frame := NewFrame(wizardForm(groups...), "")
+	frame.Init()
+	frame.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	frame.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+	view := frame.View().Content
+	if strings.Contains(view, "eth8") || strings.Contains(view, "eth9") || !strings.Contains(view, "ppp0") || *selected != "ppp0" {
+		t.Fatalf("public filter kept a port without a globally reachable address: selected %q\n%s", *selected, view)
 	}
 }
 

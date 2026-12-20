@@ -10,6 +10,7 @@ import (
 	"charm.land/huh/v2"
 
 	"github.com/kjanat/udm-iptv/internal/config"
+	"github.com/kjanat/udm-iptv/internal/ipaddressclass"
 )
 
 var (
@@ -50,7 +51,7 @@ func (port Port) description() string {
 func (port Port) public() bool {
 	for _, value := range port.Addresses {
 		prefix, err := netip.ParsePrefix(value)
-		if err == nil && prefix.Addr().IsGlobalUnicast() && !prefix.Addr().IsPrivate() {
+		if err == nil && ipaddressclass.IsGloballyReachableUnicast(prefix.Addr()) {
 			return true
 		}
 	}

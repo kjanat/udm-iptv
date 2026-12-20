@@ -533,6 +533,21 @@ func TestNetworkLookupFallsBackFromAPrivateWANAddress(t *testing.T) {
 	}
 }
 
+func TestNetworkLookupFallsBackFromASpecialPurposeWANAddress(t *testing.T) {
+	for _, address := range []string{"100.64.3.9", "198.18.0.1", "192.0.0.170", "240.0.0.1"} {
+		t.Run(address, func(t *testing.T) {
+			unreachableEdge := edgeServer(t, `{"ip":"11.22.33.44"}`)
+			unreachableEdge.Close()
+			sources := testSources(unreachableEdge, noPTR)
+			sources.egress = func() (netip.Addr, error) { return netip.MustParseAddr(address), nil }
+			result := lookupNetwork(context.Background(), sources)
+			if result.IP != "" || result.IPSource != "" || result.Status != "unavailable" {
+				t.Fatalf("WAN address %s was taken as public: %+v", address, result)
+			}
+		})
+	}
+}
+
 // The edge names the network behind a private WAN address, so no reverse DNS
 // lookup is needed; the request identifies the program by its user agent.
 func TestNetworkLookupTakesTheASNFromTheEdge(t *testing.T) {
@@ -780,6 +795,11 @@ func TestNetworkLookupIsBoundedAndUsesPTR(t *testing.T) {
 	for _, test := range []lookupCase{
 		{name: "public address", body: `{"ip":"11.22.33.44"}`, called: true, ip: "11.22.33.44", provider: "kpn", method: "ptr-suffix"},
 		{name: "private address", body: `{"ip":"192.168.1.1"}`, called: false, ip: "", provider: "unknown", method: "none"},
+		{name: "carrier-grade NAT address", body: `{"ip":"100.64.3.9"}`, called: false, ip: "", provider: "unknown", method: "none"},
+		{name: "documentation address", body: `{"ip":"198.51.100.2"}`, called: false, ip: "", provider: "unknown", method: "none"},
+		{name: "benchmarking address", body: `{"ip":"198.18.0.1"}`, called: false, ip: "", provider: "unknown", method: "none"},
+		{name: "reserved address", body: `{"ip":"240.0.0.1"}`, called: false, ip: "", provider: "unknown", method: "none"},
+		{name: "IPv4-mapped public address", body: `{"ip":"::ffff:11.22.33.44"}`, called: true, ip: "11.22.33.44", provider: "kpn", method: "ptr-suffix"},
 		{name: "oversized body", body: `{"ip":"11.22.33.44","as_name":"` + strings.Repeat("x", edgeBodyLimit) + `"}`, called: false, ip: "", provider: "unknown", method: "none"},
 		{name: "not JSON", body: "11.22.33.44", called: false, ip: "", provider: "unknown", method: "none"},
 	} {

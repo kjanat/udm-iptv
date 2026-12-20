@@ -402,7 +402,7 @@ func TestAllProductsDelivered(t *testing.T) {
 	defer transport.mu.Unlock()
 	failures := failureEvents(transport.events)
 	assertEqual(t, "failures", len(failures), 1)
-	assertEqual(t, "exception value", failures[0].Exception[0].Value, "password=supersecret <public-ip-1> /home/private-router/config.json")
+	assertEqual(t, "exception value", failures[0].Exception[0].Value, "password=supersecret <special-purpose-ip-1> /home/private-router/config.json")
 	assertEqual(t, "delivered products", countProducts(transport.events), productCounts{failures: 1, traces: 1, logs: 2, metrics: 4})
 }
 
@@ -452,7 +452,7 @@ func assertLogsFiltered(t *testing.T, r *Reporter) {
 	if log == nil {
 		t.Fatal("log dropped")
 	}
-	assertEqual(t, "body", log.Body, "lease <public-ip-1> on eth8.4")
+	assertEqual(t, "body", log.Body, "lease <special-purpose-ip-1> on eth8.4")
 	assertAttribute(t, "log", log.Attributes, "source", "udhcpc")
 	environment, _ := log.Attributes["sentry.environment"].AsInterface().(string)
 	assertEqual(t, "log environment", environment, r.environment)

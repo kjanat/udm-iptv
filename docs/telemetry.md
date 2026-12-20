@@ -77,15 +77,16 @@ Reporting failures do not prevent IPTV operations.
 
 Error reports, traces, program logs and metrics replace every IPv4, IPv6 and MAC address with an alias before they leave the router. The replacement covers exception and panic text, breadcrumbs, span descriptions and span data, log lines and their text attributes, metric text attributes, the diagnostics attachment, the subprocess output attachments, the diagnostics snapshot of an hourly observation and the text of a network identity lookup error.
 
-| Address                                         | Alias                 |
-| ----------------------------------------------- | --------------------- |
-| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | `<private-ip-N>`      |
-| `100.64.0.0/10`                                 | `<carrier-nat-ip-N>`  |
-| `169.254.0.0/16`                                | `<link-local-ip-N>`   |
-| `224.0.0.0/4`                                   | `<multicast-group-N>` |
-| Any other IPv4 address                          | `<public-ip-N>`       |
-| Any IPv6 address                                | `<ipv6-address-N>`    |
-| MAC address written with colons, dashes or dots | `<mac-N>`             |
+| Address                                                                                                                                                   | Alias                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`                                                                                                           | `<private-ip-N>`         |
+| `100.64.0.0/10`                                                                                                                                           | `<carrier-nat-ip-N>`     |
+| `169.254.0.0/16`                                                                                                                                          | `<link-local-ip-N>`      |
+| `224.0.0.0/4`                                                                                                                                             | `<multicast-group-N>`    |
+| `192.0.0.0/24` except `192.0.0.9` and `192.0.0.10`, `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `240.0.0.0/4` | `<special-purpose-ip-N>` |
+| Any other IPv4 address                                                                                                                                    | `<public-ip-N>`          |
+| Any IPv6 address                                                                                                                                          | `<ipv6-address-N>`       |
+| MAC address written with colons, dashes or dots                                                                                                           | `<mac-N>`                |
 
 One address has one alias inside one report, and the numbering starts at 1 in every report. A prefix length, a zone and a port follow the alias as written: `<private-ip-1>/24`, `<ipv6-address-1>%iptv`, `<private-ip-2>:53`. A dotted number with four parts, such as a version `1.2.3.4`, counts as an IPv4 address.
 

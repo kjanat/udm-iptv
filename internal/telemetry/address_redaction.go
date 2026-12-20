@@ -15,17 +15,19 @@ import (
 	"github.com/getsentry/sentry-go/attribute"
 
 	"github.com/kjanat/udm-iptv/internal/config"
+	"github.com/kjanat/udm-iptv/internal/ipaddressclass"
 )
 
 const (
-	addressClassPrivateIPv4    = "private-ip"
-	addressClassCarrierNATIPv4 = "carrier-nat-ip"
-	addressClassLinkLocalIPv4  = "link-local-ip"
-	addressClassMulticastIPv4  = "multicast-group"
-	addressClassPublicIPv4     = "public-ip"
-	addressClassIPv6           = "ipv6-address"
-	addressClassMAC            = "mac"
-	addressFragmentPlaceholder = "<address-fragment>"
+	addressClassPrivateIPv4        = "private-ip"
+	addressClassCarrierNATIPv4     = "carrier-nat-ip"
+	addressClassLinkLocalIPv4      = "link-local-ip"
+	addressClassMulticastIPv4      = "multicast-group"
+	addressClassSpecialPurposeIPv4 = "special-purpose-ip"
+	addressClassPublicIPv4         = "public-ip"
+	addressClassIPv6               = "ipv6-address"
+	addressClassMAC                = "mac"
+	addressFragmentPlaceholder     = "<address-fragment>"
 )
 
 const (
@@ -35,12 +37,8 @@ const (
 	ipv4OctetDigitLimit         = 3
 	ipv4OctetMaximum            = 255
 	decimalBase                 = 10
-	ipv4ThisNetworkFirstOctet   = 0
-	ipv4LoopbackFirstOctet      = 127
 	ipv4NetmaskFirstOctet       = 255
 )
-
-var carrierNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 type reportAddressAliases struct {
 	aliasByClassAndAddress map[string]string
@@ -210,7 +208,7 @@ func (aliases *reportAddressAliases) replacementForIPv6(run []byte, end int, lit
 	if err != nil || !address.Is6() || literalContinuesAfter(run, end, ':') {
 		return "", false
 	}
-	if address.IsUnspecified() || address.IsLoopback() {
+	if class := ipaddressclass.Classify(address); class == ipaddressclass.UnspecifiedOrThisNetwork || class == ipaddressclass.Loopback {
 		return literal, true
 	}
 
@@ -255,20 +253,28 @@ func dottedQuadContinues(run []byte, start, end int) bool {
 }
 
 func (aliases *reportAddressAliases) replacementForIPv4(literal string, address netip.Addr) string {
-	switch firstOctet := address.As4()[0]; {
-	case firstOctet == ipv4ThisNetworkFirstOctet, firstOctet == ipv4LoopbackFirstOctet, firstOctet == ipv4NetmaskFirstOctet:
+	if address.As4()[0] == ipv4NetmaskFirstOctet {
 		return literal
-	case address.IsPrivate():
-		return aliases.aliasFor(addressClassPrivateIPv4, address.String())
-	case carrierNATPrefix.Contains(address):
-		return aliases.aliasFor(addressClassCarrierNATIPv4, address.String())
-	case address.IsLinkLocalUnicast():
-		return aliases.aliasFor(addressClassLinkLocalIPv4, address.String())
-	case address.IsMulticast():
-		return aliases.aliasFor(addressClassMulticastIPv4, address.String())
-	default:
-		return aliases.aliasFor(addressClassPublicIPv4, address.String())
 	}
+	var aliasClass string
+	switch ipaddressclass.Classify(address) {
+	case ipaddressclass.UnspecifiedOrThisNetwork, ipaddressclass.Loopback, ipaddressclass.LimitedBroadcast:
+		return literal
+	case ipaddressclass.PrivateNetwork:
+		aliasClass = addressClassPrivateIPv4
+	case ipaddressclass.CarrierGradeNATSharedAddressSpace:
+		aliasClass = addressClassCarrierNATIPv4
+	case ipaddressclass.LinkLocalUnicast:
+		aliasClass = addressClassLinkLocalIPv4
+	case ipaddressclass.Multicast:
+		aliasClass = addressClassMulticastIPv4
+	case ipaddressclass.OtherSpecialPurposeNotGloballyReachable:
+		aliasClass = addressClassSpecialPurposeIPv4
+	case ipaddressclass.GloballyReachableUnicast, ipaddressclass.InvalidAddress:
+		aliasClass = addressClassPublicIPv4
+	}
+
+	return aliases.aliasFor(aliasClass, address.String())
 }
 
 func redactEventAddresses(event *sentry.Event) {

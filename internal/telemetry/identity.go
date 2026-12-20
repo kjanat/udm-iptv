@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kjanat/udm-iptv/internal/config"
+	"github.com/kjanat/udm-iptv/internal/ipaddressclass"
 	"github.com/kjanat/udm-iptv/internal/network"
 )
 
@@ -234,7 +235,7 @@ func localEgress(egress func() (netip.Addr, error)) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	address, err := egress()
-	if err != nil || !publicAddress(address) {
+	if err != nil || !ipaddressclass.IsGloballyReachableUnicast(address.Unmap()) {
 		return netip.Addr{}, false
 	}
 
@@ -281,7 +282,7 @@ func parseEdge(data []byte) (edgeAnswer, error) {
 		return edgeAnswer{}, fmt.Errorf("%w: %w", errEdgeInvalid, err)
 	}
 	address, err := netip.ParseAddr(body.IP)
-	if err != nil || !publicAddress(address) {
+	if err != nil || !ipaddressclass.IsGloballyReachableUnicast(address.Unmap()) {
 		return edgeAnswer{}, fmt.Errorf("%w: address %q", errEdgeInvalid, body.IP)
 	}
 	if body.ASN != "" && !asnPattern.MatchString(body.ASN) {
@@ -296,12 +297,6 @@ var (
 	errEdgeTooLong = errors.New("edge identity response exceeds the expected size")
 	errEdgeInvalid = errors.New("invalid edge identity response")
 )
-
-func publicAddress(address netip.Addr) bool {
-	address = address.Unmap()
-
-	return address.IsGlobalUnicast() && !address.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(address)
-}
 
 var dnsName = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.?$`)
 
@@ -330,7 +325,7 @@ func cleanIdentity(catalog config.Catalog, value NetworkIdentity) NetworkIdentit
 		result.Status = value.Status
 	}
 	address, err := netip.ParseAddr(value.IP)
-	if err != nil || !publicAddress(address) {
+	if err != nil || !ipaddressclass.IsGloballyReachableUnicast(address.Unmap()) {
 		result.IPSource = ""
 		return result
 	}
