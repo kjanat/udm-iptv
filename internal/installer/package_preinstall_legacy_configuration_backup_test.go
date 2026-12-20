@@ -40,23 +40,23 @@ func TestPackagePreinstallBacksUpTheLegacyConfigurationDurably(t *testing.T) {
 	backupSyncKinds := []string{packageScriptSyncedPathKindFile, packageScriptSyncedPathKindDirectory, packageScriptSyncedPathKindDirectory}
 	for _, test := range []packagePreinstallLegacyConfigurationBackupCase{
 		{
-			name:                                   "legacy configuration without a saved JSON configuration",
+			name:                                   "v4 configuration without a saved JSON configuration",
 			wantLegacyConfigurationBackup:          true,
 			wantSyncedPathKindsInLog:               backupSyncKinds,
 			wantLegacyConfigurationBackupSyncOrder: true,
 		},
 		{
-			name:                                   "legacy configuration with a missing state directory",
+			name:                                   "v4 configuration with a missing state directory",
 			stateDirectoryIsMissing:                true,
 			wantLegacyConfigurationBackup:          true,
 			wantSyncedPathKindsInLog:               backupSyncKinds,
 			wantLegacyConfigurationBackupSyncOrder: true,
 		},
-		{name: "legacy configuration with a saved JSON configuration", savedJSONConfigurationIsPresent: true},
-		{name: "no legacy configuration", legacyConfigurationIsMissing: true},
-		{name: "the copy of the legacy configuration fails", copyOfTheLegacyConfigurationFails: true, wantError: true},
+		{name: "v4 configuration with a saved JSON configuration", savedJSONConfigurationIsPresent: true},
+		{name: "no v4 configuration", legacyConfigurationIsMissing: true},
+		{name: "the copy of the v4 configuration fails", copyOfTheLegacyConfigurationFails: true, wantError: true},
 		{
-			name:                     "the sync of the copied legacy configuration fails before the rename",
+			name:                     "the sync of the temporary backup fails before the rename",
 			syncFailure:              packageScriptSyncFailsOnTheFile,
 			wantError:                true,
 			wantSyncedPathKindsInLog: []string{packageScriptSyncedPathKindFile},
@@ -126,19 +126,19 @@ func assertPackagePreinstallLegacyConfigurationBackup(t *testing.T, directory st
 	backup, err := os.ReadFile(backupPath)
 	if !wantBackup {
 		if !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("preinstall wrote a legacy configuration backup: %q, %v", backup, err)
+			t.Fatalf("preinstall wrote a v4 configuration backup: %q, %v", backup, err)
 		}
 		return
 	}
 	if err != nil || string(backup) != packageMigrationLegacy {
-		t.Fatalf("legacy configuration backup = %q, %v, want %q", backup, err, packageMigrationLegacy)
+		t.Fatalf("v4 configuration backup = %q, %v, want %q", backup, err, packageMigrationLegacy)
 	}
 	info, err := os.Stat(backupPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != filemode.PrivateFile {
-		t.Fatalf("legacy configuration backup mode = %v, want %v", info.Mode().Perm(), os.FileMode(filemode.PrivateFile))
+		t.Fatalf("v4 configuration backup mode = %v, want %v", info.Mode().Perm(), os.FileMode(filemode.PrivateFile))
 	}
 }
 
@@ -149,7 +149,7 @@ func assertPackagePreinstallLeftNoTemporaryLegacyConfigurationBackup(t *testing.
 		t.Fatal(err)
 	}
 	if len(leftovers) != 0 {
-		t.Fatalf("preinstall left temporary legacy configuration backups %q", leftovers)
+		t.Fatalf("preinstall left temporary v4 configuration backups %q", leftovers)
 	}
 }
 
@@ -158,7 +158,7 @@ func assertPackagePreinstallSyncedTheLegacyConfigurationBackupDurably(t *testing
 	state := filepath.Join(directory, "state")
 	backup := filepath.Join(state, legacyConfigurationBackupName)
 	if len(synced) < packagePreinstallLegacyConfigurationBackupSyncCount {
-		t.Fatalf("preinstall synced %+v, want the legacy configuration backup, the state directory and its parent", synced)
+		t.Fatalf("preinstall synced %+v, want the v4 configuration backup, the state directory and its parent", synced)
 	}
 	assertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], packagePreinstallLegacyConfigurationBackupTemporaryNamePrefix, backup)
 	assertPackageScriptSyncedTheDirectoryAfterTheRename(t, synced[1], synced[0], backup)
