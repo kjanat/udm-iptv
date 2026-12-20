@@ -15,7 +15,17 @@ type packageMigrationCase struct {
 	name, action, version, installed, stopExit string
 	goPackage, noConfig, savedJSON, wantError  bool
 	wantStop, wantPending                      bool
+	syncFailure                                packageScriptSyncFailure
+	wantHandoverSyncs                          packageMigrationHandoverSyncs
 }
+
+type packageMigrationHandoverSyncs int
+
+const (
+	packageMigrationSyncsNoHandoverPath packageMigrationHandoverSyncs = iota
+	packageMigrationSyncsOnlyTheTemporaryHandoverFile
+	packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories
+)
 
 const (
 	packageMigrationLegacy = "IPTV_WAN_INTERFACE=eth8\nIPTV_WAN_VLAN=4\nIPTV_WAN_RANGES=213.75.0.0/16\n"
@@ -25,29 +35,58 @@ const (
 func TestPackagePreinstallQuiescesLegacyBeforeHandover(t *testing.T) {
 	t.Parallel()
 	for _, test := range []packageMigrationCase{
-		{name: "v4 upgrade", action: "upgrade", version: "4.3.2", installed: "4.3.2", wantStop: true, wantPending: true},
-		{name: "saved JSON", action: "upgrade", version: "4.3.2", installed: "4.3.2", savedJSON: true, wantStop: true, wantPending: true},
+		{name: "v4 upgrade", action: "upgrade", version: "4.3.2", installed: "4.3.2", wantStop: true, wantPending: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
+		{name: "saved JSON", action: "upgrade", version: "4.3.2", installed: "4.3.2", savedJSON: true, wantStop: true, wantPending: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
 		{name: "fresh install", action: "install"},
 		{name: "Go upgrade", action: "upgrade", version: "5.0.0~preview.6", goPackage: true},
 		{name: "Go marker", action: "upgrade", version: "4.3.2", goPackage: true},
 		{name: "changed version", action: "upgrade", version: "4.3.2", installed: "4.3.1", wantError: true},
 		{name: "missing config", action: "upgrade", version: "4.3.2", installed: "4.3.2", noConfig: true, wantError: true},
-		{name: "stop fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", stopExit: "1", wantStop: true, wantError: true},
+		{name: "stop fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", stopExit: "1", wantStop: true, wantError: true, wantHandoverSyncs: packageMigrationSyncsOnlyTheTemporaryHandoverFile},
+		{name: "handover file sync fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", syncFailure: packageScriptSyncFailsOnTheFile, wantError: true, wantHandoverSyncs: packageMigrationSyncsOnlyTheTemporaryHandoverFile},
+		{name: "state directory sync fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", syncFailure: packageScriptSyncFailsOnTheDirectory, wantStop: true, wantPending: true, wantError: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := preparePackageMigration(t, test)
 			script := packageMigrationScript(t, directory)
 			command := exec.CommandContext(t.Context(), "sh", "-c", script, "preinstall", test.action, test.version)
 			command.Env = append(os.Environ(), "TEST_DIRECTORY="+directory, "TEST_INSTALLED="+test.installed, "TEST_STOP_EXIT="+test.stopExit)
+			command.Env = append(command.Env, packageScriptSyncStubEnvironment(directory, test.syncFailure)...)
 			output, runErr := command.CombinedOutput()
 			if (runErr != nil) != test.wantError {
 				t.Fatalf("preinstall: %v\n%s", runErr, output)
 			}
 			assertPackageMigration(t, directory, test)
+			assertPackageMigrationHandoverSyncs(t, directory, test.wantHandoverSyncs)
 			if test.savedJSON {
 				assertMigrationJSONPreserved(t, directory)
 			}
 		})
+	}
+}
+
+func assertPackageMigrationHandoverSyncs(t *testing.T, directory string, want packageMigrationHandoverSyncs) {
+	t.Helper()
+	state := filepath.Join(directory, "state")
+	handover := filepath.Join(state, "legacy-network.pending")
+	synced := readPackageScriptSyncedPaths(t, directory)
+	switch want {
+	case packageMigrationSyncsNoHandoverPath:
+		assertPackageScriptSyncedNothing(t, directory)
+	case packageMigrationSyncsOnlyTheTemporaryHandoverFile:
+		if len(synced) != 1 {
+			t.Fatalf("preinstall synced %+v, want only the temporary handover file", synced)
+		}
+		assertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], "legacy-network.", handover)
+	case packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories:
+		if len(synced) != 3 {
+			t.Fatalf("preinstall synced %+v, want the handover file, the state directory and its parent", synced)
+		}
+		assertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], "legacy-network.", handover)
+		assertPackageScriptSyncedTheDirectoryAfterTheRename(t, synced[1], synced[0], handover)
+		assertPackageScriptSyncedTheDirectoryHoldingTheEntry(t, synced[2], directory, filepath.Base(state))
+	default:
+		t.Fatalf("unknown handover sync expectation %d", want)
 	}
 }
 
@@ -83,6 +122,7 @@ exit "${TEST_STOP_EXIT:-0}"
 			t.Fatal(err)
 		}
 	}
+	installPackageScriptSyncStub(t, directory)
 	return directory
 }
 

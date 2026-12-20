@@ -101,10 +101,12 @@ func packageScriptCommand(t *testing.T, scriptName, state, profile string) (*exe
 		"/usr/share/debconf/confmodule", filepath.Join(directory, "confmodule"),
 		"/usr/local/bin/udm-iptv", filepath.Join(directory, "command"),
 	).Replace(string(data))
+	installPackageScriptSyncStub(t, directory)
 	command := exec.CommandContext(t.Context(), "sh", "-ec", script)
 	command.Env = append(os.Environ(),
 		"TEST_STATE="+state, "TEST_PROFILE="+profile,
 		"TEST_CALLS="+filepath.Join(directory, "calls"))
+	command.Env = append(command.Env, packageScriptSyncStubEnvironment(directory, packageScriptSyncSucceeds)...)
 
 	return command, directory
 }

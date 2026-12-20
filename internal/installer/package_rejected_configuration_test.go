@@ -45,6 +45,69 @@ func TestPackagePostinstallRestoresThePreviousExecutableWhenTheNewExecutableReje
 			}
 			assertPathsAbsent(t, previousExecutablePath)
 			assertPostinstallStoppedAfterConfigureGet(t, directory)
+			if preinstSavedThePreviousExecutable {
+				assertPackageScriptSyncedTheRenameDurably(t, directory, ".udm-iptv.previous", executablePath)
+			} else {
+				assertPackageScriptSyncedNothing(t, directory)
+			}
+		})
+	}
+}
+
+func TestPackagePostinstallFailsWhenItCannotSyncTheRestoredPreviousExecutable(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name                     string
+		failure                  packageScriptSyncFailure
+		wantRestoredExecutable   bool
+		wantSyncedPathKindsInLog []string
+	}{
+		{
+			name:                     "the sync of the previous executable fails before the rename",
+			failure:                  packageScriptSyncFailsOnTheFile,
+			wantSyncedPathKindsInLog: []string{packageScriptSyncedPathKindFile},
+		},
+		{
+			name:                     "the sync of the executable directory fails after the rename",
+			failure:                  packageScriptSyncFailsOnTheDirectory,
+			wantRestoredExecutable:   true,
+			wantSyncedPathKindsInLog: []string{packageScriptSyncedPathKindFile, packageScriptSyncedPathKindDirectory},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			command, directory := packageScriptCommand(t, "postinstall", "rejected", "kpn")
+			command.Env = append(command.Env, packageScriptSyncStubEnvironment(directory, test.failure)...)
+			executablePath := filepath.Join(directory, "bin", "udm-iptv")
+			previousExecutablePath := filepath.Join(directory, "bin", ".udm-iptv.previous")
+			if err := atomicfile.Write(previousExecutablePath, []byte(previousExecutableSavedByPreinst), filemode.Executable); err != nil {
+				t.Fatal(err)
+			}
+
+			output, err := command.CombinedOutput()
+
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() == 0 {
+				t.Fatalf("postinstall error = %v, want a failed exit status\n%s", err, output)
+			}
+			if strings.Contains(string(output), "restored the previous udm-iptv executable") {
+				t.Fatalf("postinstall reports a restored executable after a failed sync:\n%s", output)
+			}
+			executable, err := os.ReadFile(executablePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantedExecutable := packageBinaryStub
+			if test.wantRestoredExecutable {
+				wantedExecutable = previousExecutableSavedByPreinst
+				assertPathsAbsent(t, previousExecutablePath)
+			} else {
+				assertPathsPresent(t, previousExecutablePath)
+			}
+			if string(executable) != wantedExecutable {
+				t.Fatalf("executable after postinstall = %q, want %q", executable, wantedExecutable)
+			}
+			assertPackageScriptSyncedPathKinds(t, directory, test.wantSyncedPathKindsInLog)
 		})
 	}
 }

@@ -11,8 +11,11 @@ fi
 # dpkg unpacks the new executable over the old one before postinst can copy it.
 if [ "${1:-}" = upgrade ] && [ -x "${state}/bin/udm-iptv" ] && [ ! -L "${state}/bin/udm-iptv" ]; then
 	previous=$(mktemp "${state}/bin/.udm-iptv.previous-XXXXXX")
+	trap 'rm -f "${previous}"' EXIT
 	cp -p "${state}/bin/udm-iptv" "${previous}"
+	sync -- "${previous}"
 	mv "${previous}" "${state}/bin/.udm-iptv.previous"
+	sync -- "${state}/bin"
 fi
 
 # dpkg runs the new preinst before unpacking it. Stop v4 here while its
@@ -40,7 +43,9 @@ pending=$(mktemp "${state}/legacy-network.XXXXXX")
 trap 'rm -f "${pending}"' EXIT
 cp /etc/udm-iptv.conf "${pending}"
 chmod 0600 "${pending}"
+sync -- "${pending}"
 if [ -d /run/systemd/system ]; then
 	systemctl stop udm-iptv.service
 fi
 mv "${pending}" "${state}/legacy-network.pending"
+sync -- "${state}" "${state%/*}"
