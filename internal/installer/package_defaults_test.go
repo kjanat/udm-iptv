@@ -29,6 +29,10 @@ printf '%s\n' "$*" >> "$TEST_CALLS"
 if [ "$1 $2" = "configure get" ] && [ "$TEST_STATE" = fresh ]; then
 	exit 3
 fi
+if [ "$1 $2" = "configure get" ] && [ "$TEST_STATE" = rejected ]; then
+	echo "validate config.json: WAN interface must be a valid Linux interface name" >&2
+	exit 1
+fi
 `
 
 const packageLegacyDebconfPurge = `unregister udm-iptv/wan-port
@@ -60,6 +64,20 @@ func TestPackagePostinstallPurgesLegacyDebconfQuestionsAndKeepsProfile(t *testin
 
 func runPackageScript(t *testing.T, scriptName, state, profile string) string {
 	t.Helper()
+	command, directory := packageScriptCommand(t, scriptName, state, profile)
+	if output, runErr := command.CombinedOutput(); runErr != nil {
+		t.Fatalf("%s: %v\n%s", scriptName, runErr, output)
+	}
+	calls, err := os.ReadFile(filepath.Join(directory, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(calls)
+}
+
+func packageScriptCommand(t *testing.T, scriptName, state, profile string) (*exec.Cmd, string) {
+	t.Helper()
 	directory := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(directory, "bin"), 0o700); err != nil {
 		t.Fatal(err)
@@ -87,15 +105,8 @@ func runPackageScript(t *testing.T, scriptName, state, profile string) string {
 	command.Env = append(os.Environ(),
 		"TEST_STATE="+state, "TEST_PROFILE="+profile,
 		"TEST_CALLS="+filepath.Join(directory, "calls"))
-	if output, runErr := command.CombinedOutput(); runErr != nil {
-		t.Fatalf("%s: %v\n%s", scriptName, runErr, output)
-	}
-	calls, err := os.ReadFile(filepath.Join(directory, "calls"))
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	return string(calls)
+	return command, directory
 }
 
 func TestPackagePreservesTelemetryDefaultsAndChoices(t *testing.T) {

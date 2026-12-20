@@ -4,6 +4,7 @@
 . /usr/share/debconf/confmodule
 
 binary=/data/udm-iptv/bin/udm-iptv
+previous=/data/udm-iptv/bin/.udm-iptv.previous
 command=/usr/local/bin/udm-iptv
 
 db_get udm-iptv/profile
@@ -24,6 +25,10 @@ elif [ "$?" -eq 3 ]; then
 	configured=false
 else
 	printf '%s\n' "${probe}" >&2
+	if [ -f "${previous}" ]; then
+		mv -f "${previous}" "${binary}"
+		echo "The package restored the previous udm-iptv executable. dpkg lists the new package version while the previous executable runs. Fix the configuration and run udm-iptv upgrade again." >&2
+	fi
 	exit 1
 fi
 
@@ -31,7 +36,7 @@ fi
 # terminal to ask for them. Leave IPTV unconfigured rather than saving the
 # defaults of whichever profile the draft happened to hold.
 if [ "${configured}" = false ] && [ "${profile}" = custom ]; then
-	rm -f /data/udm-iptv/bin/.udm-iptv.previous
+	rm -f "${previous}"
 	mkdir -p "$(dirname "${command}")"
 	ln -sf "${binary}" "${command}"
 	echo "udm-iptv is installed but IPTV is not configured yet."
