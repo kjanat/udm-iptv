@@ -29,6 +29,14 @@ var errDisabledPurge = errors.New("use --keep-config or --keep-data instead of -
 
 func (application *Application) installCommand() *cobra.Command {
 	return application.installCommandWith(installDependencies{
+		readConfigurationFileSnapshot: func() (config.ConfigurationFileSnapshot, error) {
+			snapshot, err := config.ReadConfigurationFileSnapshot(application.ConfigPath)
+			if err != nil {
+				return config.ConfigurationFileSnapshot{}, fmt.Errorf("load configuration from %s: %w", application.ConfigPath, err)
+			}
+
+			return snapshot, nil
+		},
 		load: func() (config.Config, error) { return config.Load(application.ConfigPath) },
 		legacy: func() (config.Config, bool, error) {
 			value, found, err := config.ImportFirstLegacy(legacyCandidates(application.StateDir))
@@ -71,12 +79,27 @@ func promptForInstall(ctx context.Context, deps installDependencies, out io.Writ
 }
 
 type installSource struct {
-	value config.Config
-	save  bool
-	fresh bool
+	value                                  config.Config
+	save                                   bool
+	fresh                                  bool
+	configurationFileBeforeInstallLoadedIt config.ConfigurationFileSnapshot
 }
 
 func selectInstallConfig(deps installDependencies) (installSource, error) {
+	configurationFileBeforeInstallLoadedIt, err := deps.readConfigurationFileSnapshot()
+	if err != nil {
+		return installSource{}, err
+	}
+	source, err := chooseLoadedLegacyOrDefaultInstallConfiguration(deps)
+	if err != nil {
+		return installSource{}, err
+	}
+	source.configurationFileBeforeInstallLoadedIt = configurationFileBeforeInstallLoadedIt
+
+	return source, nil
+}
+
+func chooseLoadedLegacyOrDefaultInstallConfiguration(deps installDependencies) (installSource, error) {
 	value, err := deps.load()
 	if err == nil {
 		return installSource{value: value}, nil
@@ -112,20 +135,22 @@ func (application *Application) installPlan(deps installDependencies, source ins
 	return installer.Plan{
 		Config: source.value, ConfigPath: configPath, StateDir: stateDir,
 		Executable: executable, SaveConfig: source.save, Replace: replace,
+		ConfigurationFileBeforeInstallLoadedIt: source.configurationFileBeforeInstallLoadedIt,
 	}, nil
 }
 
 // Read-only discovery, interactive input and host mutation are separate seams.
 type installDependencies struct {
-	load        func() (config.Config, error)
-	legacy      func() (config.Config, bool, error)
-	defaults    func() config.Config
-	prompt      func(context.Context, *config.Config) error
-	promptFresh func(context.Context, *config.Config) error
-	executable  func() (string, error)
-	requireRoot func() error
-	lock        func(stateDir string) (func() error, error)
-	backend     installer.Backend
+	readConfigurationFileSnapshot func() (config.ConfigurationFileSnapshot, error)
+	load                          func() (config.Config, error)
+	legacy                        func() (config.Config, bool, error)
+	defaults                      func() config.Config
+	prompt                        func(context.Context, *config.Config) error
+	promptFresh                   func(context.Context, *config.Config) error
+	executable                    func() (string, error)
+	requireRoot                   func() error
+	lock                          func(stateDir string) (func() error, error)
+	backend                       installer.Backend
 }
 
 type installOptions struct {

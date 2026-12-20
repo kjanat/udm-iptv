@@ -370,7 +370,7 @@ func runConfigureSetAgainstAConcurrentChange(t *testing.T, testCase configuratio
 
 func assertConfigureSetWasRefusedAndLeftTheConcurrentChange(t *testing.T, outcome configureSetOutcomeAgainstAConcurrentChange) {
 	t.Helper()
-	if !errors.Is(outcome.err, errConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt) {
+	if !errors.Is(outcome.err, config.ErrConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt) {
 		t.Fatalf("configure set over a concurrent change = %v", outcome.err)
 	}
 	if after := readConfigurationFileOrNil(t, outcome.path); !bytes.Equal(after, outcome.fileContentsAfterTheConcurrentChange) {

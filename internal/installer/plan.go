@@ -19,12 +19,13 @@ var (
 
 // Plan is the validated input for preview and execution. It performs no I/O.
 type Plan struct {
-	Config     config.Config
-	ConfigPath string
-	StateDir   string
-	Executable string
-	SaveConfig bool
-	Replace    bool
+	Config                                 config.Config
+	ConfigPath                             string
+	StateDir                               string
+	Executable                             string
+	SaveConfig                             bool
+	Replace                                bool
+	ConfigurationFileBeforeInstallLoadedIt config.ConfigurationFileSnapshot
 }
 
 // step is one stage of an installation: what it is called, and the work.

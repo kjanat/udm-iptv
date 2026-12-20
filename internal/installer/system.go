@@ -98,10 +98,13 @@ func (backend SystemBackend) PreserveRuntime(_ context.Context, plan Plan) error
 	return PreserveProxy(plan.StateDir, plan.Config.Proxy.Program)
 }
 
-// SaveConfig writes the planned configuration and reports it as saved.
+// SaveConfig writes the planned configuration and reports it as saved. It
+// refuses when the file differs from the one the install loaded.
 func (backend SystemBackend) SaveConfig(_ context.Context, plan Plan) error {
-	err := config.Save(plan.ConfigPath, plan.Config)
-	if err != nil {
+	if _, err := config.RefuseToReplaceAConfigurationFileChangedSince(plan.ConfigPath, plan.ConfigurationFileBeforeInstallLoadedIt); err != nil {
+		return fmt.Errorf("save configuration to %s: %w", plan.ConfigPath, err)
+	}
+	if err := config.Save(plan.ConfigPath, plan.Config); err != nil {
 		return fmt.Errorf("save configuration to %s: %w", plan.ConfigPath, err)
 	}
 	if backend.Saved != nil {

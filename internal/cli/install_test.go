@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/config/configtest"
+	"github.com/kjanat/udm-iptv/internal/filemode"
 	"github.com/kjanat/udm-iptv/internal/installer"
 )
 
@@ -91,6 +94,9 @@ type installDependenciesBuilder struct {
 
 func (b installDependenciesBuilder) build() installDependencies {
 	return installDependencies{
+		readConfigurationFileSnapshot: func() (config.ConfigurationFileSnapshot, error) {
+			return config.ConfigurationFileSnapshot{}, nil
+		},
 		load: func() (config.Config, error) {
 			switch {
 			case b.currentErr != nil:
@@ -312,6 +318,182 @@ func assertInstallOutcome(t *testing.T, testCase installSelectionCase, err error
 	}
 	if strings.Contains(output, "has started") != testCase.wantSuccess {
 		t.Fatal(output)
+	}
+}
+
+type installTestBackendSavingThroughTheSystemBackend struct {
+	*installTestBackend
+
+	systemBackend installer.Backend
+}
+
+func (backend installTestBackendSavingThroughTheSystemBackend) SaveConfig(ctx context.Context, plan installer.Plan) error {
+	if err := backend.systemBackend.SaveConfig(ctx, plan); err != nil {
+		return fmt.Errorf("save configuration through the system backend: %w", err)
+	}
+
+	return backend.installTestBackend.SaveConfig(ctx, plan)
+}
+
+type configurationFileChangeDuringInstall struct {
+	name                                                 string
+	configurationFileBeforeInstall                       bool
+	legacyConfigurationFound                             bool
+	nonInteractive                                       bool
+	changeConfigurationFileBeforeTheInstallerLockIsTaken func(t *testing.T, path string)
+	wantInstallToBeRefused                               bool
+	wantInstallToSaveTheConfiguration                    bool
+}
+
+func TestInstallRefusesToOverwriteAConfigurationSavedAfterItLoaded(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []configurationFileChangeDuringInstall{
+		{name: "fresh console left unconfigured", wantInstallToSaveTheConfiguration: true},
+		{name: "fresh console left unconfigured without the wizard", nonInteractive: true, wantInstallToSaveTheConfiguration: true},
+		{name: "file created while the fresh install wizard is open", changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration, wantInstallToBeRefused: true},
+		{name: "file created while the legacy import wizard is open", legacyConfigurationFound: true, changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration, wantInstallToBeRefused: true},
+		{name: "file created before a non-interactive fresh install takes the lock", nonInteractive: true, changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration, wantInstallToBeRefused: true},
+		{name: "saved file changed before a package install takes the lock", configurationFileBeforeInstall: true, nonInteractive: true, changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			outcome := runInstallAgainstAConcurrentConfigurationChange(t, testCase)
+			if testCase.wantInstallToBeRefused {
+				assertInstallWasRefusedAndLeftTheConcurrentChange(t, outcome)
+				return
+			}
+			if outcome.err != nil || !strings.Contains(outcome.output.String(), "has started") {
+				t.Fatalf("install = %v, output %s", outcome.err, outcome.output)
+			}
+			if slices.Contains(outcome.backend.actions, "Save configuration") != testCase.wantInstallToSaveTheConfiguration {
+				t.Fatalf("install ran %v", outcome.backend.actions)
+			}
+			if !testCase.wantInstallToSaveTheConfiguration {
+				assertConfigurationFileHoldsTheConcurrentChange(t, outcome)
+				return
+			}
+			wantSavedVLAN := installWizardVLAN
+			if testCase.nonInteractive {
+				wantSavedVLAN = configtest.KPN().WAN.VLAN
+			}
+			saved, err := config.Load(outcome.path)
+			if err != nil || saved.WAN.VLAN != wantSavedVLAN {
+				t.Fatalf("install saved %+v, %v", saved.WAN, err)
+			}
+		})
+	}
+}
+
+const installWizardVLAN = 20
+
+type installOutcomeAgainstAConcurrentConfigurationChange struct {
+	application                          *Application
+	backend                              *installTestBackend
+	output                               *bytes.Buffer
+	path                                 string
+	fileContentsAfterTheConcurrentChange []byte
+	err                                  error
+}
+
+func runInstallAgainstAConcurrentConfigurationChange(t *testing.T, testCase configurationFileChangeDuringInstall) installOutcomeAgainstAConcurrentConfigurationChange {
+	t.Helper()
+	directory := t.TempDir()
+	outcome := installOutcomeAgainstAConcurrentConfigurationChange{backend: &installTestBackend{}, output: &bytes.Buffer{}, path: filepath.Join(directory, "config.json")}
+	if testCase.configurationFileBeforeInstall {
+		if err := config.Save(outcome.path, configtest.KPN()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outcome.application = &Application{Version: "test", ConfigPath: outcome.path, StateDir: filepath.Join(directory, "state"), Out: outcome.output, Err: outcome.output}
+	answerTheWizard := func(_ context.Context, value *config.Config) error {
+		value.WAN.VLAN = installWizardVLAN
+		return nil
+	}
+	deps := installDependencies{
+		readConfigurationFileSnapshot: func() (config.ConfigurationFileSnapshot, error) {
+			return config.ReadConfigurationFileSnapshot(outcome.path)
+		},
+		load:        func() (config.Config, error) { return config.Load(outcome.path) },
+		legacy:      func() (config.Config, bool, error) { return configtest.KPN(), testCase.legacyConfigurationFound, nil },
+		defaults:    configtest.KPN,
+		prompt:      answerTheWizard,
+		promptFresh: answerTheWizard,
+		executable:  func() (string, error) { return "/tmp/installer", nil },
+		requireRoot: func() error { return nil },
+		lock: func(string) (func() error, error) {
+			if testCase.changeConfigurationFileBeforeTheInstallerLockIsTaken != nil {
+				testCase.changeConfigurationFileBeforeTheInstallerLockIsTaken(t, outcome.path)
+				outcome.fileContentsAfterTheConcurrentChange = readConfigurationFileOrNil(t, outcome.path)
+			}
+			return func() error { return nil }, nil
+		},
+		backend: installTestBackendSavingThroughTheSystemBackend{installTestBackend: outcome.backend, systemBackend: outcome.application.installBackend()},
+	}
+	command := outcome.application.installCommandWith(deps)
+	if testCase.nonInteractive {
+		command.SetArgs([]string{"--force", "--non-interactive"})
+	} else {
+		command.SetArgs(nil)
+	}
+	outcome.err = command.Execute()
+
+	return outcome
+}
+
+func assertInstallWasRefusedAndLeftTheConcurrentChange(t *testing.T, outcome installOutcomeAgainstAConcurrentConfigurationChange) {
+	t.Helper()
+	if !errors.Is(outcome.err, config.ErrConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt) {
+		t.Fatalf("install over a concurrent change = %v", outcome.err)
+	}
+	assertConfigurationFileHoldsTheConcurrentChange(t, outcome)
+	if outcome.application.reportConfig != nil || strings.Contains(outcome.output.String(), "has started") {
+		t.Fatalf("reported a refused installation: %s", outcome.output)
+	}
+}
+
+func assertConfigurationFileHoldsTheConcurrentChange(t *testing.T, outcome installOutcomeAgainstAConcurrentConfigurationChange) {
+	t.Helper()
+	if after := readConfigurationFileOrNil(t, outcome.path); !bytes.Equal(after, outcome.fileContentsAfterTheConcurrentChange) {
+		t.Fatalf("install replaced the concurrent change %q with %q", outcome.fileContentsAfterTheConcurrentChange, after)
+	}
+}
+
+func TestInstallReadsTheConfigurationFileBeforeLoadingIt(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name                                string
+		configurationFileIsADirectory       bool
+		wantInstallToReportAnUnreadableFile bool
+	}{
+		{name: "saved file readable"},
+		{name: "saved file unreadable", configurationFileIsADirectory: true, wantInstallToReportAnUnreadableFile: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			path := filepath.Join(directory, "config.json")
+			if testCase.configurationFileIsADirectory {
+				if err := os.Mkdir(path, filemode.PrivateDir); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := config.Save(path, configtest.KPN()); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &output}
+			command := application.installCommand()
+			command.SetArgs([]string{"--dry-run", "--non-interactive"})
+			err := command.Execute()
+			if !testCase.wantInstallToReportAnUnreadableFile {
+				if err != nil || !strings.Contains(output.String(), "Preview complete") {
+					t.Fatalf("install preview = %v, output %s", err, output.String())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "load configuration from "+path) {
+				t.Fatalf("install over an unreadable configuration file = %v", err)
+			}
+		})
 	}
 }
 

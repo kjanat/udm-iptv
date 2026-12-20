@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,8 +73,6 @@ var (
 	errNothingToSet         = errors.New("no setting given; pass at least one flag")
 	errUnknownSetting       = errors.New("unknown setting")
 	errIGMPVersionIgmpproxy = errors.New("igmpproxy queries with IGMPv2 only; --igmp-version applies to improxy")
-
-	errConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt = errors.New("another udm-iptv command saved the configuration after this command loaded it, and this command wrote none of its changes. Run this command again")
 )
 
 const (
@@ -391,36 +388,15 @@ func (application *Application) configureGetCommand() *cobra.Command {
 	return command
 }
 
-type configurationFileSnapshot struct {
-	fileExisted  bool
-	fileContents []byte
-}
-
-func readConfigurationFileSnapshot(path string) (configurationFileSnapshot, error) {
-	contents, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return configurationFileSnapshot{}, nil
-	}
-	if err != nil {
-		return configurationFileSnapshot{}, fmt.Errorf("read configuration: %w", err)
-	}
-
-	return configurationFileSnapshot{fileExisted: true, fileContents: contents}, nil
-}
-
-func (snapshot configurationFileSnapshot) isIdenticalTo(other configurationFileSnapshot) bool {
-	return snapshot.fileExisted == other.fileExisted && bytes.Equal(snapshot.fileContents, other.fileContents)
-}
-
 type configurationDraft struct {
 	value                                 config.Config
 	fresh                                 bool
-	configurationFileBeforeDraftWasLoaded configurationFileSnapshot
+	configurationFileBeforeDraftWasLoaded config.ConfigurationFileSnapshot
 }
 
 // draft loads the saved configuration and folds the given flags into it.
 func (application *Application) draft(command *cobra.Command, flags *configureFlags) (configurationDraft, error) {
-	configurationFileBeforeDraftWasLoaded, err := readConfigurationFileSnapshot(application.ConfigPath)
+	configurationFileBeforeDraftWasLoaded, err := config.ReadConfigurationFileSnapshot(application.ConfigPath)
 	if err != nil {
 		return configurationDraft{}, fmt.Errorf("load configuration from %s: %w", application.ConfigPath, err)
 	}
@@ -504,12 +480,9 @@ func (application *Application) restartConfiguration(ctx context.Context, restar
 // persistConfiguration writes the draft and returns whether the service is
 // installed and the file it replaced, nil when there was none.
 func (application *Application) persistConfiguration(draft configurationDraft) (bool, []byte, error) {
-	configurationFileBeingReplaced, err := readConfigurationFileSnapshot(application.ConfigPath)
+	configurationFileBeingReplaced, err := config.RefuseToReplaceAConfigurationFileChangedSince(application.ConfigPath, draft.configurationFileBeforeDraftWasLoaded)
 	if err != nil {
-		return false, nil, fmt.Errorf("check the configuration being replaced: %w", err)
-	}
-	if !configurationFileBeingReplaced.isIdenticalTo(draft.configurationFileBeforeDraftWasLoaded) {
-		return false, nil, errConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt
+		return false, nil, fmt.Errorf("save configuration to %s: %w", application.ConfigPath, err)
 	}
 	value := draft.value
 	installed := installer.Installed(application.StateDir)
@@ -518,7 +491,7 @@ func (application *Application) persistConfiguration(draft configurationDraft) (
 			return false, nil, fmt.Errorf("snapshot the proxy into %s: %w", application.StateDir, err)
 		}
 	}
-	previous := configurationFileBeingReplaced.fileContents
+	previous := configurationFileBeingReplaced.FileContents()
 	if err := config.Save(application.ConfigPath, value); err != nil {
 		return false, nil, fmt.Errorf("save configuration to %s: %w", application.ConfigPath, err)
 	}
