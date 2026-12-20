@@ -1119,13 +1119,13 @@ func TestStaticRoutesTreatARecordedRouteTheKernelAlreadyRemovedAsRemoved(t *test
 	ops := fixture.ops()
 	ops.deleteRoute = fixture.deleteRouteAnotherRemoverDeletedFirst
 	if err := applyStaticRoutes(value, ownedLink(), false, ownership, ops); err != nil {
-		t.Fatalf("start after the kernel removed a recorded route: %v", err)
+		t.Fatalf("start after the kernel removed a route in ownership: %v", err)
 	}
 	if got := describeRoutes(ownership.Routes); !slices.Equal(got, []string{"213.75.112.0/21 on-link metric 0"}) {
 		t.Fatalf("routes in ownership after start: %v", got)
 	}
 	if err := removeStatic(ownedLink(), ownership, ops); err != nil {
-		t.Fatalf("stop after the kernel removed a recorded route: %v", err)
+		t.Fatalf("stop after the kernel removed a route in ownership: %v", err)
 	}
 	if len(fixture.routes) != 0 || len(ownership.Routes) != 0 {
 		t.Fatalf("after stop: routes %v, ownership %v", describeRoutes(fixture.routes), describeRoutes(ownership.Routes))
@@ -1138,7 +1138,7 @@ func TestStaticRoutesListTheRecordedRouteAfterAFailedDelete(t *testing.T) {
 	ops := fixture.ops()
 	ops.deleteRoute = failingRouteDeletion
 	if err := applyStaticRoutes(value, ownedLink(), false, ownership, ops); !errors.Is(err, errInjectedNetlink) {
-		t.Fatalf("failed delete of a recorded route: %v", err)
+		t.Fatalf("failed delete of a route in ownership: %v", err)
 	}
 	if len(ownership.Routes) != 1 || !sameRouteKey(ownership.Routes[0], dropped) {
 		t.Fatalf("ownership after a failed delete: %v", describeRoutes(ownership.Routes))
