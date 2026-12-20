@@ -48,7 +48,7 @@ func TestJournalOutputMakesDiscardedBytesExplicit(t *testing.T) {
 	if string(data.data) != "three\n" || !errors.Is(err, errJournalLimit) {
 		t.Fatalf("bounded output = %q, %v", data, err)
 	}
-	assertDiagnosticDetails(t, err.Error(), "discarded 8 leading output bytes", "retained 6 bytes")
+	assertDiagnosticDetails(t, err.Error(), "discarded 8 leading output bytes and reported the last 6 bytes")
 }
 
 func TestJournalOutputCutThroughAnAddressStartsOnTheNextRecord(t *testing.T) {

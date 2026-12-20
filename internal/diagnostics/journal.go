@@ -110,7 +110,7 @@ func journalOutput(ctx context.Context, limit int, arguments ...string) (journal
 	command.WaitDelay = time.Second
 	err := journalCommandError(command.Run(), stderr)
 	if output.dropped > 0 {
-		err = errors.Join(err, fmt.Errorf("%w: discarded %d leading output bytes; retained %d bytes", errJournalLimit, output.discardedLeadingBytes(), len(output.Bytes())))
+		err = errors.Join(err, fmt.Errorf("%w: discarded %d leading output bytes and reported the last %d bytes", errJournalLimit, output.discardedLeadingBytes(), len(output.Bytes())))
 	}
 	return journalResult{data: output.Bytes(), stderr: stderr.Bytes()}, err
 }
