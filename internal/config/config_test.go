@@ -487,14 +487,14 @@ func TestParseV4ConfigurationLikeSystemd247EnvironmentFile(t *testing.T) {
 		name, text string
 		want       map[string]string
 	}{
-		{"unquoted words keep inner whitespace", "IPTV_X=a  b \t\n", map[string]string{"IPTV_X": "a  b"}},
+		{"unquoted value with inner whitespace", "IPTV_X=a  b \t\n", map[string]string{"IPTV_X": "a  b"}},
 		{"whitespace around the equals sign", " \tIPTV_X \t= \t v\n", map[string]string{"IPTV_X": "v"}},
 		{"CRLF line endings", "IPTV_A=a\r\nIPTV_B=\"b\"\r\nIPTV_C='c'\r\n", map[string]string{"IPTV_A": "a", "IPTV_B": "b", "IPTV_C": "c"}},
 		{"carriage return ends a line", "IPTV_A=a\rIPTV_B=b", map[string]string{"IPTV_A": "a", "IPTV_B": "b"}},
 		{"export makes an invalid name", "export IPTV_X=1\nexport\tIPTV_Y=2\nIPTV_Z=3\n", map[string]string{"IPTV_Z": "3"}},
 		{"invalid names", "IPTV_X Y=1\nIPTV-X=2\n9IPTV=3\n=IPTV_X=4\n", map[string]string{}},
 		{"hash after a value", "IPTV_A=4 # c\nIPTV_B=\"a # b\" # c\nIPTV_C=#v\nIPTV_D=a\\ #b\n", map[string]string{"IPTV_A": "4 # c", "IPTV_B": "a # b# c", "IPTV_C": "#v", "IPTV_D": "a #b"}},
-		{"hash and semicolon comment lines", "# c\n  ; c\n;IPTV_X=1\n\t#IPTV_Y=2\nIPTV_Z=3\n", map[string]string{"IPTV_Z": "3"}},
+		{"hash and semicolon comment lines", "# c\n  \x3b c\n\x3bIPTV_X=1\n\t#IPTV_Y=2\nIPTV_Z=3\n", map[string]string{"IPTV_Z": "3"}},
 		{"backslash continues a comment", "# c \\\nIPTV_X=1\n#\\\\\nIPTV_Y=2\n", map[string]string{"IPTV_Y": "2"}},
 		{"quoted segments join", `IPTV_X="a" 'b'  c`, map[string]string{"IPTV_X": "abc"}},
 		{"quotes inside an unquoted value", `IPTV_X=a"b"'c'`, map[string]string{"IPTV_X": `a"b"'c'`}},

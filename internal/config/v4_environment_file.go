@@ -24,7 +24,7 @@ const (
 const (
 	v4EnvironmentFileWhitespace           = " \t\n\r"
 	v4EnvironmentFileNewline              = "\n\r"
-	v4EnvironmentFileCommentStart         = "#;"
+	v4EnvironmentFileCommentStart         = "#\x3b"
 	v4EnvironmentFileDoubleQuoteEscapable = "\"\\`$"
 	v4EnvironmentFileNoTrailingWhitespace = -1
 
