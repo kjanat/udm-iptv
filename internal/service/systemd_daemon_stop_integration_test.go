@@ -263,7 +263,7 @@ func (service systemdDaemonService) proxyPID(t *testing.T) int {
 		t.Fatal(err)
 	}
 	if state.ProxyPID <= 0 {
-		t.Fatalf("runtime state names no proxy: %+v", state)
+		t.Fatalf("the daemon wrote no proxy PID to its state file: %+v", state)
 	}
 
 	return state.ProxyPID
@@ -287,7 +287,7 @@ func (service systemdDaemonService) waitForTheRunToEndAs(ctx context.Context, t 
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the daemon unit stayed %v instead of ending %s\n%s", unit["ActiveState"], want, service.output(t))
+			t.Fatalf("the daemon unit is still %v, want it to end %s\n%s", unit["ActiveState"], want, service.output(t))
 		case <-ticker.C:
 		}
 	}
