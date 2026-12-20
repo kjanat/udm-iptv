@@ -1238,6 +1238,9 @@ func (process *daemonProcess) follow(stdout io.Reader) {
 			process.result = rest
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		process.result = "daemon stdout unreadable: " + err.Error()
+	}
 	_, _ = io.Copy(io.Discard, stdout)
 	process.waitErr = process.command.Wait()
 }

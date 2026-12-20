@@ -50,6 +50,7 @@ jobs:
               test: "TestProxy(StateFailureReapsProcess|StateAndStop|LaunchTerminalReleaseFailureRemovesTheRuntimeState|LaunchStateWriteFailureFinishesTheOutput|LaunchStopRemovesTheRuntimeState)",
               privileged: false,
             }
+          - { package: service, test: "TestDaemonOutputFollowerReportsAnUnreadableStdoutAsTheDaemonResult", privileged: false }
           - {
               package: service,
               test: "TestSystemd(Lifecycle|PauseFailureRestoresService|StopEndsTheDaemonServiceWithoutACrashClassification|RestartEndsThePreviousDaemonRunWithoutACrashClassification|ProxyExitWhileTheDaemonServiceRunsFailsTheUnit|SIGTERMToTheWholeControlGroupStopsTheDaemonServiceWithoutACrashClassification)",
