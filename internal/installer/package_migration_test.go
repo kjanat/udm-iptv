@@ -15,6 +15,7 @@ type packageMigrationCase struct {
 	name, action, version, installed, stopExit string
 	goPackage, noConfig, savedJSON, wantError  bool
 	wantStop, wantPending                      bool
+	wantLegacyConfigurationBackup              bool
 	syncFailure                                packageScriptSyncFailure
 	wantHandoverSyncs                          packageMigrationHandoverSyncs
 }
@@ -35,16 +36,16 @@ const (
 func TestPackagePreinstallQuiescesLegacyBeforeHandover(t *testing.T) {
 	t.Parallel()
 	for _, test := range []packageMigrationCase{
-		{name: "v4 upgrade", action: "upgrade", version: "4.3.2", installed: "4.3.2", wantStop: true, wantPending: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
+		{name: "v4 upgrade", action: "upgrade", version: "4.3.2", installed: "4.3.2", wantStop: true, wantPending: true, wantLegacyConfigurationBackup: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
 		{name: "saved JSON", action: "upgrade", version: "4.3.2", installed: "4.3.2", savedJSON: true, wantStop: true, wantPending: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
-		{name: "fresh install", action: "install"},
-		{name: "Go upgrade", action: "upgrade", version: "5.0.0~preview.6", goPackage: true},
-		{name: "Go marker", action: "upgrade", version: "4.3.2", goPackage: true},
-		{name: "changed version", action: "upgrade", version: "4.3.2", installed: "4.3.1", wantError: true},
+		{name: "fresh install", action: "install", wantLegacyConfigurationBackup: true},
+		{name: "Go upgrade", action: "upgrade", version: "5.0.0~preview.6", goPackage: true, wantLegacyConfigurationBackup: true},
+		{name: "Go marker", action: "upgrade", version: "4.3.2", goPackage: true, wantLegacyConfigurationBackup: true},
+		{name: "changed version", action: "upgrade", version: "4.3.2", installed: "4.3.1", wantError: true, wantLegacyConfigurationBackup: true},
 		{name: "missing config", action: "upgrade", version: "4.3.2", installed: "4.3.2", noConfig: true, wantError: true},
-		{name: "stop fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", stopExit: "1", wantStop: true, wantError: true, wantHandoverSyncs: packageMigrationSyncsOnlyTheTemporaryHandoverFile},
-		{name: "handover file sync fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", syncFailure: packageScriptSyncFailsOnTheFile, wantError: true, wantHandoverSyncs: packageMigrationSyncsOnlyTheTemporaryHandoverFile},
-		{name: "state directory sync fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", syncFailure: packageScriptSyncFailsOnTheDirectory, wantStop: true, wantPending: true, wantError: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
+		{name: "stop fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", stopExit: "1", wantStop: true, wantError: true, wantLegacyConfigurationBackup: true, wantHandoverSyncs: packageMigrationSyncsOnlyTheTemporaryHandoverFile},
+		{name: "handover file sync fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", savedJSON: true, syncFailure: packageScriptSyncFailsOnTheFile, wantError: true, wantHandoverSyncs: packageMigrationSyncsOnlyTheTemporaryHandoverFile},
+		{name: "state directory sync fails", action: "upgrade", version: "4.3.2", installed: "4.3.2", savedJSON: true, syncFailure: packageScriptSyncFailsOnTheDirectory, wantStop: true, wantPending: true, wantError: true, wantHandoverSyncs: packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := preparePackageMigration(t, test)
@@ -57,7 +58,9 @@ func TestPackagePreinstallQuiescesLegacyBeforeHandover(t *testing.T) {
 				t.Fatalf("preinstall: %v\n%s", runErr, output)
 			}
 			assertPackageMigration(t, directory, test)
-			assertPackageMigrationHandoverSyncs(t, directory, test.wantHandoverSyncs)
+			assertPackagePreinstallLegacyConfigurationBackup(t, directory, test.wantLegacyConfigurationBackup)
+			assertPackagePreinstallLeftNoTemporaryLegacyConfigurationBackup(t, directory)
+			assertPackageMigrationSyncs(t, directory, test)
 			if test.savedJSON {
 				assertMigrationJSONPreserved(t, directory)
 			}
@@ -65,15 +68,21 @@ func TestPackagePreinstallQuiescesLegacyBeforeHandover(t *testing.T) {
 	}
 }
 
-func assertPackageMigrationHandoverSyncs(t *testing.T, directory string, want packageMigrationHandoverSyncs) {
+func assertPackageMigrationSyncs(t *testing.T, directory string, test packageMigrationCase) {
 	t.Helper()
 	state := filepath.Join(directory, "state")
 	handover := filepath.Join(state, legacyNetworkPending)
 	temporaryHandoverNamePrefix := strings.TrimSuffix(legacyNetworkPending, "pending")
 	synced := readPackageScriptSyncedPaths(t, directory)
-	switch want {
+	if test.wantLegacyConfigurationBackup {
+		assertPackagePreinstallSyncedTheLegacyConfigurationBackupDurably(t, directory, synced)
+		synced = synced[packagePreinstallLegacyConfigurationBackupSyncCount:]
+	}
+	switch test.wantHandoverSyncs {
 	case packageMigrationSyncsNoHandoverPath:
-		assertPackageScriptSyncedNothing(t, directory)
+		if len(synced) != 0 {
+			t.Fatalf("preinstall synced %+v, want no handover sync", synced)
+		}
 	case packageMigrationSyncsOnlyTheTemporaryHandoverFile:
 		if len(synced) != 1 {
 			t.Fatalf("preinstall synced %+v, want only the temporary handover file", synced)
@@ -87,7 +96,7 @@ func assertPackageMigrationHandoverSyncs(t *testing.T, directory string, want pa
 		assertPackageScriptSyncedTheDirectoryAfterTheRename(t, synced[1], synced[0], handover)
 		assertPackageScriptSyncedTheDirectoryHoldingTheEntry(t, synced[2], directory, filepath.Base(state))
 	default:
-		t.Fatalf("unknown handover sync expectation %d", want)
+		t.Fatalf("unknown handover sync expectation %d", test.wantHandoverSyncs)
 	}
 }
 

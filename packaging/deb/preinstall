@@ -4,8 +4,13 @@ set -eu
 state=/data/udm-iptv
 if [ -f /etc/udm-iptv.conf ] && [ ! -f "${state}/config.json" ]; then
 	mkdir -p "${state}"
-	cp /etc/udm-iptv.conf "${state}/legacy.conf"
-	chmod 0600 "${state}/legacy.conf"
+	backup=$(mktemp "${state}/legacy.conf.XXXXXX")
+	trap 'rm -f "${backup}"' EXIT
+	cp /etc/udm-iptv.conf "${backup}"
+	chmod 0600 "${backup}"
+	sync -- "${backup}"
+	mv "${backup}" "${state}/legacy.conf"
+	sync -- "${state}" "${state%/*}"
 fi
 
 # dpkg unpacks the new executable over the old one before postinst can copy it.
