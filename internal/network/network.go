@@ -593,7 +593,7 @@ func installStaticRoute(current []netlink.Route, route netlink.Route, adopt bool
 		if !adopt {
 			return fmt.Errorf("%w: %s", errForeignStaticRoute, route.Dst)
 		}
-		if err := ops.deleteRoute(&existing); err != nil {
+		if err := ops.deleteRouteUnlessAlreadyAbsent(&existing); err != nil {
 			return fmt.Errorf("retire the unmarked static route %s: %w", route.Dst, err)
 		}
 	case routeAbsent:
@@ -654,7 +654,7 @@ func pruneStaticRoutes(desired []netlink.Route, ownership *StaticOwnership, ops 
 			kept = append(kept, existing)
 			continue
 		}
-		if err := ops.deleteRoute(&existing); err != nil {
+		if err := ops.deleteRouteUnlessAlreadyAbsent(&existing); err != nil {
 			return nil, fmt.Errorf("remove static route %s: %w", existing.Dst, err)
 		}
 		ownership.Routes = slices.DeleteFunc(ownership.Routes, func(route netlink.Route) bool { return sameRouteKey(route, existing) })
@@ -720,15 +720,19 @@ func destinationKey(route netlink.Route) string {
 // ResetLease clears DHCP routes and IPv4 addresses only on an owned link.
 // Borrowed links are reconciled by the hook using its recorded lease ownership.
 func ResetLease(link netlink.Link) error {
+	return resetLease(link, systemOperations())
+}
+
+func resetLease(link netlink.Link, ops leaseOperations) error {
 	if !owned(link) {
 		return nil
 	}
-	err := flushDHCPRoutes(link.Attrs().Index)
+	err := flushDHCPRoutes(link.Attrs().Index, ops)
 	if err != nil {
 		return err
 	}
 
-	return flushAddresses(link)
+	return flushAddresses(link, ops)
 }
 
 // Lease is a udhcpc lease event, as udhcpc reports it through environment variables.
@@ -830,6 +834,31 @@ type leaseOperations struct {
 	replaceRoute   func(*netlink.Route) error
 	addRoute       func(*netlink.Route) error
 	deleteRoute    func(*netlink.Route) error
+}
+
+// The kernel answers RTM_DELROUTE for an absent route with ESRCH and RTM_DELADDR for an absent address with EADDRNOTAVAIL.
+func netlinkDeletionTargetWasAlreadyAbsent(err error) bool {
+	return errors.Is(err, unix.ESRCH) || errors.Is(err, unix.EADDRNOTAVAIL)
+}
+
+func (ops leaseOperations) deleteRouteUnlessAlreadyAbsent(route *netlink.Route) error {
+	if err := ops.deleteRoute(route); err != nil && !netlinkDeletionTargetWasAlreadyAbsent(err) {
+		return err
+	}
+
+	return nil
+}
+
+func (ops leaseOperations) deleteAddressUnlessAlreadyAbsent(link netlink.Link, address *netlink.Addr) (bool, error) {
+	err := ops.deleteAddress(link, address)
+	switch {
+	case err == nil:
+		return true, nil
+	case netlinkDeletionTargetWasAlreadyAbsent(err):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 func applyLeaseChange(lease *Lease, previous Lease, routing LeaseRouting, ops leaseOperations) error {
@@ -1037,14 +1066,14 @@ func sameAddress(left, right netlink.Addr) bool {
 	return leftBits == rightBits && leftSize == rightSize
 }
 
-func flushDHCPRoutes(linkIndex int) error {
-	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{LinkIndex: linkIndex}, netlink.RT_FILTER_OIF)
+func flushDHCPRoutes(linkIndex int, ops leaseOperations) error {
+	routes, err := ops.routes(netlink.FAMILY_V4, &netlink.Route{LinkIndex: linkIndex}, netlink.RT_FILTER_OIF)
 	if err != nil {
 		return fmt.Errorf("list DHCP routes: %w", err)
 	}
 	for _, route := range routes {
 		if int(route.Protocol) == routeProtocolDHCP {
-			err := netlink.RouteDel(&route)
+			err := ops.deleteRouteUnlessAlreadyAbsent(&route)
 			if err != nil {
 				return fmt.Errorf("remove DHCP route %s: %w", route.Dst, err)
 			}
@@ -1054,13 +1083,13 @@ func flushDHCPRoutes(linkIndex int) error {
 	return nil
 }
 
-func flushAddresses(link netlink.Link) error {
-	addresses, err := netlink.AddrList(link, netlink.FAMILY_V4)
+func flushAddresses(link netlink.Link, ops leaseOperations) error {
+	addresses, err := ops.addresses(link, netlink.FAMILY_V4)
 	if err != nil {
 		return fmt.Errorf("list addresses on %s: %w", link.Attrs().Name, err)
 	}
 	for _, address := range addresses {
-		err := netlink.AddrDel(link, &address)
+		_, err := ops.deleteAddressUnlessAlreadyAbsent(link, &address)
 		if err != nil {
 			return fmt.Errorf("remove address %s: %w", address.IPNet, err)
 		}

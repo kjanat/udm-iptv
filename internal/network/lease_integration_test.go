@@ -223,6 +223,64 @@ func TestKernelBorrowedFinalAddressPreservesForeignRoute(t *testing.T) {
 	checkCleared(t, link)
 }
 
+func TestKernelResetLeaseClearsSecondaryAddressesRemovedWithTheirPrimary(t *testing.T) {
+	enterPrivateNamespace(t)
+	if err := netlink.LinkAdd(&netlink.Veth{Name: "iptv-reset", PeerName: "iptv-reset-p"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetAlias(kernelLink(t, "iptv-reset"), linkAlias); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/proc/sys/net/ipv4/conf/all/promote_secondaries", "/proc/sys/net/ipv4/conf/iptv-reset/promote_secondaries"} {
+		if err := writeSysctl(path, "0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := kernelLink(t, "iptv-reset")
+	for _, raw := range []string{"192.0.2.2/24", "192.0.2.3/24"} {
+		address, err := netlink.ParseAddr(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.AddrAdd(link, address); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ResetLease(link); err != nil {
+		t.Fatalf("reset after the kernel removed the secondary address with its primary: %v", err)
+	}
+	checkCleared(t, link)
+}
+
+func TestKernelReportsAlreadyAbsentRoutesAndAddressesToTheAbsenceClassifier(t *testing.T) {
+	enterPrivateNamespace(t)
+	if err := netlink.LinkAdd(&netlink.Veth{Name: "iptv-absent", PeerName: "iptv-absent-p"}); err != nil {
+		t.Fatal(err)
+	}
+	link := kernelLink(t, "iptv-absent")
+	if err := netlink.LinkSetUp(link); err != nil {
+		t.Fatal(err)
+	}
+	route, err := dhcpRoute(link.Attrs().Index, "198.51.100.0/24", "0.0.0.0", 700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.RouteDel(&route); !netlinkDeletionTargetWasAlreadyAbsent(err) {
+		t.Fatalf("delete of an absent route: %v", err)
+	}
+	if err := systemOperations().deleteRouteUnlessAlreadyAbsent(&route); err != nil {
+		t.Fatalf("delete of an absent route through the operations: %v", err)
+	}
+	address := uplinkAddress()
+	if err := netlink.AddrDel(link, &address); !netlinkDeletionTargetWasAlreadyAbsent(err) {
+		t.Fatalf("delete of an absent address: %v", err)
+	}
+	removedByThisCall, err := systemOperations().deleteAddressUnlessAlreadyAbsent(link, &address)
+	if err != nil || removedByThisCall {
+		t.Fatalf("delete of an absent address through the operations: removed %t, %v", removedByThisCall, err)
+	}
+}
+
 func kernelDummy(t *testing.T, name string) netlink.Link {
 	t.Helper()
 	if err := netlink.LinkAdd(&netlink.Dummy{Name: name}); err != nil {

@@ -1081,3 +1081,235 @@ func TestBorrowedLeaseExclusiveAddRejectsConcurrentForeignRoute(t *testing.T) {
 		t.Fatalf("concurrent foreign route claimed/replaced: %v / %v", lease.ManagedRoutes, fixture.routes)
 	}
 }
+
+func (f *leaseFixture) deleteRouteAnotherRemoverDeletedFirst(r *netlink.Route) error {
+	if err := f.deleteRoute(r); err != nil {
+		return err
+	}
+	return unix.ESRCH
+}
+
+func (f *leaseFixture) deleteAddressAnotherRemoverDeletedFirst(link netlink.Link, a *netlink.Addr) error {
+	if err := f.deleteAddress(link, a); err != nil {
+		return err
+	}
+	return unix.EADDRNOTAVAIL
+}
+
+func failingRouteDeletion(*netlink.Route) error { return errInjectedNetlink }
+
+func failingAddressDeletion(netlink.Link, *netlink.Addr) error { return errInjectedNetlink }
+
+func recordedStaticRouteFixture(t *testing.T) (config.Config, netlink.Route, *leaseFixture, *StaticOwnership) {
+	t.Helper()
+	value := config.Config{}
+	value.WAN.StaticRoutes = []string{"213.75.112.0/21"}
+	dropped, err := dhcpRoute(52, "217.166.0.0/16", "0.0.0.0", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped.Protocol = routeProtocolStatic
+
+	return value, dropped, &leaseFixture{routes: []netlink.Route{dropped}}, &StaticOwnership{Routes: []netlink.Route{dropped}}
+}
+
+func TestStaticRoutesTreatARecordedRouteTheKernelAlreadyRemovedAsRemoved(t *testing.T) {
+	t.Parallel()
+	value, _, fixture, ownership := recordedStaticRouteFixture(t)
+	ops := fixture.ops()
+	ops.deleteRoute = fixture.deleteRouteAnotherRemoverDeletedFirst
+	if err := applyStaticRoutes(value, ownedLink(), false, ownership, ops); err != nil {
+		t.Fatalf("start after the kernel removed a recorded route: %v", err)
+	}
+	if got := describeRoutes(ownership.Routes); !slices.Equal(got, []string{"213.75.112.0/21 on-link metric 0"}) {
+		t.Fatalf("routes in ownership after start: %v", got)
+	}
+	if err := removeStatic(ownedLink(), ownership, ops); err != nil {
+		t.Fatalf("stop after the kernel removed a recorded route: %v", err)
+	}
+	if len(fixture.routes) != 0 || len(ownership.Routes) != 0 {
+		t.Fatalf("after stop: routes %v, ownership %v", describeRoutes(fixture.routes), describeRoutes(ownership.Routes))
+	}
+}
+
+func TestStaticRoutesListTheRecordedRouteAfterAFailedDelete(t *testing.T) {
+	t.Parallel()
+	value, dropped, fixture, ownership := recordedStaticRouteFixture(t)
+	ops := fixture.ops()
+	ops.deleteRoute = failingRouteDeletion
+	if err := applyStaticRoutes(value, ownedLink(), false, ownership, ops); !errors.Is(err, errInjectedNetlink) {
+		t.Fatalf("failed delete of a recorded route: %v", err)
+	}
+	if len(ownership.Routes) != 1 || !sameRouteKey(ownership.Routes[0], dropped) {
+		t.Fatalf("ownership after a failed delete: %v", describeRoutes(ownership.Routes))
+	}
+}
+
+func TestStaticRoutesAdoptionHandlesTheOutcomeOfTheUnmarkedRouteDelete(t *testing.T) {
+	t.Parallel()
+	for name, deletion := range map[string]func(*leaseFixture) func(*netlink.Route) error{
+		"the kernel already removed the route": func(f *leaseFixture) func(*netlink.Route) error { return f.deleteRouteAnotherRemoverDeletedFirst },
+		"the delete fails":                     func(*leaseFixture) func(*netlink.Route) error { return failingRouteDeletion },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			value := config.Config{}
+			value.WAN.StaticRoutes = []string{"213.75.112.0/21"}
+			unmarked, err := dhcpRoute(52, "213.75.112.0/21", "0.0.0.0", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unmarked.Protocol = unix.RTPROT_BOOT
+			fixture := &leaseFixture{routes: []netlink.Route{unmarked}}
+			ops := fixture.ops()
+			ops.deleteRoute = deletion(fixture)
+			err = applyStaticRoutes(value, ownedLink(), true, &StaticOwnership{}, ops)
+			if name == "the delete fails" {
+				if !errors.Is(err, errInjectedNetlink) || !strings.Contains(err.Error(), "retire the unmarked static route") {
+					t.Fatalf("failed delete of the unmarked route: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("adoption after the kernel removed the unmarked route: %v", err)
+			}
+			if len(fixture.routes) != 1 {
+				t.Fatalf("routes after adoption: %v", describeRoutes(fixture.routes))
+			}
+			assertMarkedStaticRoutes(t, fixture.routes)
+		})
+	}
+}
+
+func TestLeaseChangeHandlesTheOutcomeOfTheObsoleteRouteDelete(t *testing.T) {
+	t.Parallel()
+	for name, deletion := range map[string]func(*leaseFixture) func(*netlink.Route) error{
+		"the kernel already removed the route": func(f *leaseFixture) func(*netlink.Route) error { return f.deleteRouteAnotherRemoverDeletedFirst },
+		"the delete fails":                     func(*leaseFixture) func(*netlink.Route) error { return failingRouteDeletion },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture := &leaseFixture{}
+			lease := testLease()
+			if err := applyLease(lease, fixture.ops()); err != nil {
+				t.Fatal(err)
+			}
+			ops := fixture.ops()
+			ops.deleteRoute = deletion(fixture)
+			lease.StaticRoutes[0] = "198.51.100.0/24"
+			err := applyLease(lease, ops)
+			if name == "the delete fails" {
+				if !errors.Is(err, errInjectedNetlink) || !strings.Contains(err.Error(), "remove obsolete DHCP route") {
+					t.Fatalf("failed delete of the obsolete route: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("lease change after the kernel removed the obsolete route: %v", err)
+			}
+			if got := describeRoutes(fixture.routes); !slices.Equal(got, []string{"198.51.100.0/24 via 192.0.2.1 metric 252"}) {
+				t.Fatalf("routes after the lease change: %v", got)
+			}
+		})
+	}
+}
+
+func movedLeaseFixture(t *testing.T, borrowed bool) (*leaseFixture, leaseOperations, Lease, Lease) {
+	t.Helper()
+	fixture := &leaseFixture{}
+	ops := fixture.ops()
+	if borrowed {
+		fixture, ops = borrowedFixture()
+	}
+	previous := testLease()
+	if err := applyLeaseChange(&previous, Lease{}, LeaseRouting{Policy: config.RoutesAllowDefault}, ops); err != nil {
+		t.Fatal(err)
+	}
+	moved := previous
+	moved.Address = "192.0.2.3"
+	fixture.changes = nil
+
+	return fixture, ops, previous, moved
+}
+
+func TestLeaseChangeSkipsTheRestoreWhenTheKernelAlreadyRemovedTheOldAddress(t *testing.T) {
+	t.Parallel()
+	for name, borrowed := range map[string]bool{"owned link": false, "borrowed link": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture, ops, previous, moved := movedLeaseFixture(t, borrowed)
+			ops.deleteAddress = fixture.deleteAddressAnotherRemoverDeletedFirst
+			if err := applyLeaseChange(&moved, previous, LeaseRouting{Policy: config.RoutesAllowDefault}, ops); err != nil {
+				t.Fatalf("lease change after the kernel removed the old address: %v", err)
+			}
+			if !reflect.DeepEqual(fixture.changes, []string{"address", "up", "delete-address"}) {
+				t.Fatalf("changes after an already absent old address: %v", fixture.changes)
+			}
+			if len(moved.ManagedAddresses) != 1 || moved.ManagedAddresses[0].IP.String() != moved.Address {
+				t.Fatalf("managed addresses: %v", moved.ManagedAddresses)
+			}
+		})
+	}
+}
+
+func TestLeaseChangeReportsAFailedDeleteOfTheOldAddress(t *testing.T) {
+	t.Parallel()
+	for name, borrowed := range map[string]bool{"owned link": false, "borrowed link": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, ops, previous, moved := movedLeaseFixture(t, borrowed)
+			ops.deleteAddress = failingAddressDeletion
+			err := applyLeaseChange(&moved, previous, LeaseRouting{Policy: config.RoutesAllowDefault}, ops)
+			if !errors.Is(err, errInjectedNetlink) || !strings.Contains(err.Error(), "retire previous DHCP address") {
+				t.Fatalf("failed delete of the old address: %v", err)
+			}
+		})
+	}
+}
+
+func resetLeaseFixture(t *testing.T) (*leaseFixture, leaseOperations) {
+	t.Helper()
+	route, err := dhcpRoute(52, "213.75.112.0/21", "192.0.2.1", 252)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address, _, err := leaseAddress(testLease())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := &leaseFixture{routes: []netlink.Route{route}, addresses: []netlink.Addr{uplinkAddress(), *address}}
+
+	return fixture, fixture.ops()
+}
+
+func TestResetLeaseTreatsRoutesAndAddressesTheKernelAlreadyRemovedAsRemoved(t *testing.T) {
+	t.Parallel()
+	fixture, ops := resetLeaseFixture(t)
+	ops.deleteRoute = fixture.deleteRouteAnotherRemoverDeletedFirst
+	ops.deleteAddress = fixture.deleteAddressAnotherRemoverDeletedFirst
+	if err := resetLease(ownedLink(), ops); err != nil {
+		t.Fatalf("reset after the kernel removed the lease state: %v", err)
+	}
+	if len(fixture.routes) != 0 || len(fixture.addresses) != 0 {
+		t.Fatalf("after reset: routes %v, addresses %v", describeRoutes(fixture.routes), fixture.addresses)
+	}
+}
+
+func TestResetLeaseReportsAFailedDelete(t *testing.T) {
+	t.Parallel()
+	for name, operation := range map[string]string{"route": "remove DHCP route", "address": "remove address"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, ops := resetLeaseFixture(t)
+			if name == "route" {
+				ops.deleteRoute = failingRouteDeletion
+			} else {
+				ops.deleteAddress = failingAddressDeletion
+			}
+			err := resetLease(ownedLink(), ops)
+			if !errors.Is(err, errInjectedNetlink) || !strings.Contains(err.Error(), operation) {
+				t.Fatalf("failed %s delete during reset: %v", name, err)
+			}
+		})
+	}
+}

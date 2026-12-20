@@ -118,7 +118,7 @@ func removeObsoleteLeaseRoutes(linkIndex int, current, desired []netlink.Route, 
 			if (len(route.Gw) != 0) != viaGateway {
 				continue
 			}
-			if err := ops.deleteRoute(&route); err != nil {
+			if err := ops.deleteRouteUnlessAlreadyAbsent(&route); err != nil {
 				return fmt.Errorf("remove obsolete DHCP route %s: %w", route.Dst, err)
 			}
 		}
@@ -178,11 +178,11 @@ func removeOtherAddresses(link netlink.Link, desired *netlink.Addr, previous Lea
 		if desired != nil && sameAddress(address, *desired) {
 			continue
 		}
-		err := ops.deleteAddress(link, &address)
-		if err != nil && !errors.Is(err, unix.EADDRNOTAVAIL) {
+		removedByThisCall, err := ops.deleteAddressUnlessAlreadyAbsent(link, &address)
+		if err != nil {
 			return removed, fmt.Errorf("remove obsolete address: %w", err)
 		}
-		removed = true
+		removed = removed || removedByThisCall
 	}
 
 	return removed, nil
@@ -197,14 +197,11 @@ func removePreviousAddress(link netlink.Link, desired *netlink.Addr, previous Le
 		if err := protectBorrowedAddress(link, &address, desired, ops); err != nil {
 			return removed, err
 		}
-		err := ops.deleteAddress(link, &address)
-		if errors.Is(err, unix.EADDRNOTAVAIL) {
-			continue
-		}
+		removedByThisCall, err := ops.deleteAddressUnlessAlreadyAbsent(link, &address)
 		if err != nil {
 			return removed, fmt.Errorf("remove the previous lease address: %w", err)
 		}
-		removed = true
+		removed = removed || removedByThisCall
 	}
 	return removed, nil
 }
