@@ -578,7 +578,12 @@ func attestationVerifier(ctx context.Context, candidate upgradeCandidate, digest
 	if err != nil {
 		return nil, verify.PolicyBuilder{}, fmt.Errorf("fetch sigstore trusted root: %w", err)
 	}
-	verifier, err := verify.NewVerifier(trustedRoot,
+
+	return newAttestationVerifierAndPolicyFromTrustedMaterial(trustedRoot, candidate, digest)
+}
+
+func newAttestationVerifierAndPolicyFromTrustedMaterial(trustedMaterial root.TrustedMaterial, candidate upgradeCandidate, digest string) (*verify.Verifier, verify.PolicyBuilder, error) {
+	verifier, err := verify.NewVerifier(trustedMaterial,
 		verify.WithSignedCertificateTimestamps(1),
 		verify.WithTransparencyLog(1),
 		verify.WithObserverTimestamps(1))
