@@ -147,6 +147,65 @@ func TestStaticRoutesReturnWithTheUplinkAddress(t *testing.T) {
 	assertRoute(t, uplink, "198.51.100.0/24", false)
 }
 
+// Taking a link down removes its routes, leaves its IPv4 addresses and sends
+// no address event.
+func TestStaticRoutesReturnAfterTheUplinkGoesDownAndUp(t *testing.T) {
+	for name, fixture := range map[string]func(*testing.T) (string, string){
+		"static address": func(t *testing.T) (string, string) {
+			t.Helper()
+
+			return staticDaemonFixture(t, "10.20.30.2/24")
+		},
+		"DHCP lease": func(t *testing.T) (string, string) {
+			t.Helper()
+
+			return dhcpDaemonFixture(t, "192.0.2.60/24")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			enterPrivateRuntime(t)
+			uplink := addUpLink(t, "wan-test")
+			configPath, stateDir := fixture(t)
+
+			process := startDaemon(t, configPath, stateDir)
+			waitProxyStarted(t, process)
+			assertRoute(t, uplink, reconcilerConfiguredRoute, true)
+			if err := netlink.LinkSetDown(uplink); err != nil {
+				t.Fatal(err)
+			}
+			assertRoute(t, uplink, reconcilerConfiguredRoute, false)
+			if err := netlink.LinkSetUp(uplink); err != nil {
+				t.Fatal(err)
+			}
+			waitRoute(t, uplink, reconcilerConfiguredRoute)
+
+			stopStaticDaemon(t, process)
+			assertRoute(t, uplink, reconcilerConfiguredRoute, false)
+		})
+	}
+}
+
+func TestStaticRunStopsWhileTheUplinkIsDown(t *testing.T) {
+	enterPrivateRuntime(t)
+	uplink := addUpLink(t, "wan-test")
+	configPath, stateDir := staticDaemonFixture(t, "10.20.30.2/24")
+
+	process := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, process)
+	if err := netlink.LinkSetDown(uplink); err != nil {
+		t.Fatal(err)
+	}
+	stopStaticDaemon(t, process)
+	if _, err := os.Stat(filepath.Join(runtimeDir, staticRecordFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("static network file after a stop on a down uplink: %v", err)
+	}
+	if err := netlink.LinkSetUp(uplink); err != nil {
+		t.Fatal(err)
+	}
+	assertAddress(t, uplink, "10.20.30.2/24", false)
+	assertRoute(t, uplink, reconcilerConfiguredRoute, false)
+}
+
 // A preview build before static-network.json left its static address on the
 // untagged uplink after a stop. The first start of this build takes the
 // address over, and later starts leave an address already on the uplink to
@@ -390,10 +449,173 @@ func TestStaticReconcilerStopsItsNetlinkAddressReaderAfterTheRecordIsReleased(t 
 }
 
 func countNetlinkAddressReaderGoroutines() int {
+	return countNetlinkReaderGoroutines("addrSubscribeAt")
+}
+
+func countNetlinkReaderGoroutines(subscription string) int {
 	stacks := make([]byte, 1<<20)
 	stacks = stacks[:runtime.Stack(stacks, true)]
 
-	return bytes.Count(stacks, []byte("github.com/vishvananda/netlink.addrSubscribeAt.func"))
+	return bytes.Count(stacks, []byte("github.com/vishvananda/netlink."+subscription+".func"))
+}
+
+func installTheConfiguredRouteOnTheReconcilerUplink(t *testing.T, link netlink.Link) (config.Config, *staticRecord) {
+	t.Helper()
+	value := config.Config{WAN: config.WAN{Interface: "wan-test", StaticRoutes: []string{reconcilerConfiguredRoute}}}
+	record, err := loadStaticRecord(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.change(func(ownership *network.StaticOwnership) error {
+		return network.ApplyStaticRoutes(value, link, false, ownership)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	return value, record
+}
+
+func stateDirAfterTheFirstStart(t *testing.T) string {
+	t.Helper()
+	stateDir := t.TempDir()
+	if err := atomicfile.Write(filepath.Join(stateDir, network.StaticRoutesOwnedFile), []byte{}, filemode.PrivateFile); err != nil {
+		t.Fatal(err)
+	}
+
+	return stateDir
+}
+
+// Netlink calls from goroutines off the locked test thread reach the host network namespace.
+func reconcileLinkUpdatesOnTheLockedTestThread(t *testing.T, value config.Config, link netlink.Link, record *staticRecord, updates ...netlink.LinkUpdate) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	links := make(chan netlink.LinkUpdate)
+	returned := make(chan struct{})
+	go func() {
+		defer cancel()
+		for _, update := range append(updates, syntheticLinkUpdate(unix.RTM_NEWLINK, 0, 0)) {
+			select {
+			case links <- update:
+			case <-returned:
+				return
+			}
+		}
+	}()
+	failures := make(chan error, 1)
+	(&Daemon{StateDir: stateDirAfterTheFirstStart(t)}).restoreStaticNetwork(ctx, value, config.Addressing{}, claimedNetwork{link: link, static: record}, staticNetworkChanges{links: links}, failures)
+	close(returned)
+	select {
+	case err := <-failures:
+		return err
+	default:
+		return nil
+	}
+}
+
+func linkUpdateAnnouncingTheLinkCameUp(link netlink.Link) netlink.LinkUpdate {
+	return syntheticLinkUpdate(unix.RTM_NEWLINK, link.Attrs().Index, net.FlagUp)
+}
+
+func configuredRoutesOnTheLink(t *testing.T, link netlink.Link) []netlink.Route {
+	t.Helper()
+	routes, err := netlink.RouteList(link, netlink.FAMILY_V4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return slices.DeleteFunc(routes, func(route netlink.Route) bool {
+		return route.Dst == nil || route.Dst.String() != reconcilerConfiguredRoute
+	})
+}
+
+func TestStaticReconcilerLeavesTheInstalledRouteWhenTheLinkComesUp(t *testing.T) {
+	enterPrivateRuntime(t)
+	link := addUpLink(t, "wan-test")
+	value, record := installTheConfiguredRouteOnTheReconcilerUplink(t, link)
+	before := configuredRoutesOnTheLink(t, link)
+
+	if err := reconcileLinkUpdatesOnTheLockedTestThread(t, value, link, record, linkUpdateAnnouncingTheLinkCameUp(link)); err != nil {
+		t.Fatal(err)
+	}
+	after := configuredRoutesOnTheLink(t, link)
+	if len(before) != 1 || len(after) != 1 || after[0].Protocol != before[0].Protocol || !slices.ContainsFunc(record.ownership.Routes, func(route netlink.Route) bool { return route.Dst.String() == reconcilerConfiguredRoute }) {
+		t.Fatalf("configured routes %v before the link update, %v after, ownership %v", before, after, record.ownership.Routes)
+	}
+}
+
+func TestStaticReconcilerReportsARefusedRouteWhenTheLinkComesUp(t *testing.T) {
+	enterPrivateRuntime(t)
+	link := addUpLink(t, "wan-test")
+	value, record := installTheConfiguredRouteOnTheReconcilerUplink(t, link)
+	if err := netlink.LinkSetDown(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetUp(link); err != nil {
+		t.Fatal(err)
+	}
+	unmarked := onLinkRoute(t, link, reconcilerConfiguredRoute)
+	unmarked.Protocol = unix.RTPROT_BOOT
+	if err := netlink.RouteAdd(&unmarked); err != nil {
+		t.Fatal(err)
+	}
+
+	err := reconcileLinkUpdatesOnTheLockedTestThread(t, value, link, record, linkUpdateAnnouncingTheLinkCameUp(link))
+	if err == nil || !strings.Contains(err.Error(), "configured route collides with a route this program did not install") {
+		t.Fatalf("reconciler beside an unmarked route after the first start: %v", err)
+	}
+}
+
+func TestStaticReconcilerWaitsForTheNextUpWhileTheLinkStaysDown(t *testing.T) {
+	enterPrivateRuntime(t)
+	link := addUpLink(t, "wan-test")
+	value, record := installTheConfiguredRouteOnTheReconcilerUplink(t, link)
+	if err := netlink.LinkSetDown(link); err != nil {
+		t.Fatal(err)
+	}
+	assertRoute(t, link, reconcilerConfiguredRoute, false)
+
+	if err := reconcileLinkUpdatesOnTheLockedTestThread(t, value, link, record, syntheticLinkUpdate(unix.RTM_NEWLINK, link.Attrs().Index, 0), linkUpdateAnnouncingTheLinkCameUp(link)); err != nil {
+		t.Fatalf("reconciler of a link that went down again after its up: %v", err)
+	}
+	assertRoute(t, link, reconcilerConfiguredRoute, false)
+	if err := netlink.LinkSetUp(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileLinkUpdatesOnTheLockedTestThread(t, value, link, record, linkUpdateAnnouncingTheLinkCameUp(link)); err != nil {
+		t.Fatal(err)
+	}
+	assertRoute(t, link, reconcilerConfiguredRoute, true)
+}
+
+func TestStaticReconcilerOfAReleasedRecordStopsItsNetlinkReadersAfterALinkFlap(t *testing.T) {
+	enterPrivateRuntime(t)
+	link := addUpLink(t, "wan-test")
+	value, record := installTheConfiguredRouteOnTheReconcilerUplink(t, link)
+	if err := record.release(func(ownership *network.StaticOwnership) error { return network.RemoveStatic(link, ownership) }); err != nil {
+		t.Fatal(err)
+	}
+	addressReaders, linkReaders := countNetlinkAddressReaderGoroutines(), countNetlinkReaderGoroutines("linkSubscribeAt")
+	if _, err := (&Daemon{StateDir: stateDirAfterTheFirstStart(t)}).startStaticReconciler(t.Context(), value, config.Addressing{}, claimedNetwork{link: link, static: record}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 * linkUpdateBuffer {
+		if err := netlink.LinkSetDown(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := netlink.LinkSetUp(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(daemonWait)
+	for countNetlinkAddressReaderGoroutines() != addressReaders || countNetlinkReaderGoroutines("linkSubscribeAt") != linkReaders {
+		if time.Now().After(deadline) {
+			t.Fatalf("netlink readers outlived the reconciler of a released record: %d address, %d link, want %d and %d",
+				countNetlinkAddressReaderGoroutines(), countNetlinkReaderGoroutines("linkSubscribeAt"), addressReaders, linkReaders)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	assertRoute(t, link, reconcilerConfiguredRoute, false)
 }
 
 func waitAddresses(t *testing.T, link netlink.Link, want []string) {

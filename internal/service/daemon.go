@@ -19,6 +19,7 @@ import (
 
 	sdnotify "github.com/coreos/go-systemd/v22/daemon"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/config"
@@ -55,6 +56,7 @@ const (
 	signalGrace = 250 * time.Millisecond
 	// addressUpdateBuffer bounds pending static-address change notifications.
 	addressUpdateBuffer = 4
+	linkUpdateBuffer    = 4
 	// dhcpAcquireTimeout allows two complete discovery rounds (9s each),
 	// separated by a 2s retry delay, before the 45s systemd startup deadline.
 	dhcpAcquireTimeout = 30 * time.Second
@@ -68,6 +70,7 @@ var (
 	errProxyExited               = errors.New("multicast proxy exited unexpectedly")
 	errProcessExited             = errors.New("exited unexpectedly")
 	errAddressSubscriptionClosed = errors.New("address change subscription closed")
+	errLinkSubscriptionClosed    = errors.New("link change subscription closed")
 	errDHCPLeaseTimeout          = errors.New("the DHCP hook did not apply a lease within 30 seconds")
 	errDHCPHookNotExecutable     = errors.New("the DHCP hook is not an executable file")
 )
@@ -584,12 +587,45 @@ func (application *Daemon) firstStart(name string) (bool, func() error) {
 }
 
 func (application *Daemon) startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
-	return subscribeToNetlinkAddressChanges(ctx, func(updates <-chan netlink.AddrUpdate, failures chan<- error) {
-		application.restoreStaticNetwork(ctx, value, addressing, claimed, updates, failures)
-	})
+	subscribers := staticNetworkSubscribers{addresses: netlink.AddrSubscribeWithOptions, links: netlink.LinkSubscribeWithOptions}
+
+	return application.startStaticReconcilerThrough(ctx, subscribers, value, addressing, claimed)
+}
+
+type staticNetworkSubscribers struct {
+	addresses netlinkAddressSubscriber
+	links     netlinkLinkSubscriber
+}
+
+type staticNetworkChanges struct {
+	addresses <-chan netlink.AddrUpdate
+	links     <-chan netlink.LinkUpdate
+}
+
+func (application *Daemon) startStaticReconcilerThrough(ctx context.Context, subscribers staticNetworkSubscribers, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
+	failures := make(chan error, 1)
+	addresses, stopAddresses, err := openAddressUpdatesWithADrainingStop(ctx, subscribers.addresses, failures)
+	if err != nil {
+		return nil, err
+	}
+	links, stopLinks, err := openLinkUpdatesWithADrainingStop(ctx, subscribers.links, failures)
+	if err != nil {
+		stopAddresses()
+
+		return nil, err
+	}
+	go func() {
+		defer stopAddresses()
+		defer stopLinks()
+		application.restoreStaticNetwork(ctx, value, addressing, claimed, staticNetworkChanges{addresses: addresses, links: links}, failures)
+	}()
+
+	return failures, nil
 }
 
 type netlinkAddressSubscriber func(updates chan<- netlink.AddrUpdate, done <-chan struct{}, options netlink.AddrSubscribeOptions) error
+
+type netlinkLinkSubscriber func(updates chan<- netlink.LinkUpdate, done <-chan struct{}, options netlink.LinkSubscribeOptions) error
 
 type netlinkAddressChangeConsumer func(updates <-chan netlink.AddrUpdate, failures chan<- error)
 
@@ -599,33 +635,63 @@ func subscribeToNetlinkAddressChanges(ctx context.Context, consume netlinkAddres
 
 func subscribeToAddressChangesThrough(ctx context.Context, subscribe netlinkAddressSubscriber, consume netlinkAddressChangeConsumer) (<-chan error, error) {
 	failures := make(chan error, 1)
-	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
-	readerContext, stopReader := context.WithCancel(ctx)
-	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
-	if err := subscribe(updates, readerContext.Done(), options); err != nil {
-		stopReader()
-
-		return nil, fmt.Errorf("subscribe to address changes: %w", err)
+	updates, stopReader, err := openAddressUpdatesWithADrainingStop(ctx, subscribe, failures)
+	if err != nil {
+		return nil, err
 	}
 	go func() {
-		defer stopReaderAndDrainUpdatesUntilTheReaderCloses(stopReader, updates)
+		defer stopReader()
 		consume(updates, failures)
 	}()
 
 	return failures, nil
 }
 
-// The vishvananda/netlink v1.3.1 reader sends each update without watching
-// done and closes updates when it exits.
-func stopReaderAndDrainUpdatesUntilTheReaderCloses(stopReader context.CancelFunc, updates <-chan netlink.AddrUpdate) {
+func openAddressUpdatesWithADrainingStop(ctx context.Context, subscribe netlinkAddressSubscriber, failures chan<- error) (<-chan netlink.AddrUpdate, func(), error) {
+	updates, stopReader, err := openNetlinkUpdatesWithADrainingStop(ctx, addressUpdateBuffer, func(updates chan<- netlink.AddrUpdate, done <-chan struct{}) error {
+		return subscribe(updates, done, netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }})
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("subscribe to address changes: %w", err)
+	}
+
+	return updates, stopReader, nil
+}
+
+func openLinkUpdatesWithADrainingStop(ctx context.Context, subscribe netlinkLinkSubscriber, failures chan<- error) (<-chan netlink.LinkUpdate, func(), error) {
+	updates, stopReader, err := openNetlinkUpdatesWithADrainingStop(ctx, linkUpdateBuffer, func(updates chan<- netlink.LinkUpdate, done <-chan struct{}) error {
+		return subscribe(updates, done, netlink.LinkSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }})
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("subscribe to link changes: %w", err)
+	}
+
+	return updates, stopReader, nil
+}
+
+func openNetlinkUpdatesWithADrainingStop[Update any](ctx context.Context, buffer int, subscribe func(updates chan<- Update, done <-chan struct{}) error) (<-chan Update, func(), error) {
+	updates := make(chan Update, buffer)
+	readerContext, stopReader := context.WithCancel(ctx)
+	if err := subscribe(updates, readerContext.Done()); err != nil {
+		stopReader()
+
+		return nil, nil, err
+	}
+
+	return updates, func() { stopReaderAndDrainUpdatesUntilTheReaderCloses(stopReader, updates) }, nil
+}
+
+// The vishvananda/netlink v1.3.1 readers send each update without watching
+// done and close updates when they exit.
+func stopReaderAndDrainUpdatesUntilTheReaderCloses[Update any](stopReader context.CancelFunc, updates <-chan Update) {
 	stopReader()
 	for range updates {
 	}
 }
 
-func reportAddressSubscriptionClosedUnlessContextEnded(ctx context.Context, failures chan<- error) {
+func reportSubscriptionClosedUnlessContextEnded(ctx context.Context, failures chan<- error, closed error) {
 	if ctx.Err() == nil {
-		reportFailure(failures, errAddressSubscriptionClosed)
+		reportFailure(failures, closed)
 	}
 }
 
@@ -639,35 +705,53 @@ func reportFailure(failures chan<- error, cause error) {
 
 // restoreStaticNetwork applies the static address and routes again after the
 // static address is deleted, and the routes again after an address is added
-// to the link. Linux removes a link's routes with its last IPv4 address and
-// leaves them out when an address returns. Replacing an address reports it
-// as added, so an added address reapplies only the routes.
-func (application *Daemon) restoreStaticNetwork(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork, updates <-chan netlink.AddrUpdate, failures chan<- error) {
+// to the link or the link comes up. Linux removes a link's routes with its
+// last IPv4 address or when the link goes down, and leaves them out when the
+// address or the link returns. Replacing an address reports it as added, so
+// an added address reapplies only the routes.
+func (application *Daemon) restoreStaticNetwork(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork, changes staticNetworkChanges, failures chan<- error) {
 	for {
-		select {
-		case <-ctx.Done():
+		apply, open := application.waitForTheNextStaticNetworkChange(ctx, value, addressing, claimed.link, changes, failures)
+		if !open {
 			return
-		case update, ok := <-updates:
-			if !ok {
-				reportAddressSubscriptionClosedUnlessContextEnded(ctx, failures)
-
-				return
-			}
-			adoptUntilTheFirstStartWritesItsMarker, _ := application.staticRouteAdoption()
-			apply := staticReapplication(value, addressing, claimed.link, adoptUntilTheFirstStartWritesItsMarker, update)
-			if apply == nil {
-				continue
-			}
-			err := claimed.static.change(apply)
-			if errors.Is(err, errStaticRecordReleased) {
-				return
-			}
-			if err != nil {
-				reportFailure(failures, err)
-
-				return
-			}
 		}
+		if apply == nil {
+			continue
+		}
+		err := claimed.static.change(apply)
+		if errors.Is(err, errStaticRecordReleased) {
+			return
+		}
+		if err != nil {
+			reportFailure(failures, err)
+
+			return
+		}
+	}
+}
+
+func (application *Daemon) waitForTheNextStaticNetworkChange(ctx context.Context, value config.Config, addressing config.Addressing, link netlink.Link, changes staticNetworkChanges, failures chan<- error) (func(*network.StaticOwnership) error, bool) {
+	select {
+	case <-ctx.Done():
+		return nil, false
+	case update, ok := <-changes.addresses:
+		if !ok {
+			reportSubscriptionClosedUnlessContextEnded(ctx, failures, errAddressSubscriptionClosed)
+
+			return nil, false
+		}
+		adoptUntilTheFirstStartWritesItsMarker, _ := application.staticRouteAdoption()
+
+		return staticReapplication(value, addressing, link, adoptUntilTheFirstStartWritesItsMarker, update), true
+	case update, ok := <-changes.links:
+		if !ok {
+			reportSubscriptionClosedUnlessContextEnded(ctx, failures, errLinkSubscriptionClosed)
+
+			return nil, false
+		}
+		adoptUntilTheFirstStartWritesItsMarker, _ := application.staticRouteAdoption()
+
+		return staticRouteReapplicationAfterTheLinkComesUp(value, link, adoptUntilTheFirstStartWritesItsMarker, update), true
 	}
 }
 
@@ -702,6 +786,27 @@ func staticReapplication(value config.Config, addressing config.Addressing, link
 
 func addressAdded(linkIndex int, update netlink.AddrUpdate) bool {
 	return update.NewAddr && update.LinkIndex == linkIndex && update.LinkAddress.IP.To4() != nil
+}
+
+func staticRouteReapplicationAfterTheLinkComesUp(value config.Config, link netlink.Link, adopt bool, update netlink.LinkUpdate) func(*network.StaticOwnership) error {
+	if len(value.WAN.StaticRoutes) == 0 || !linkCameUpAdministratively(link.Attrs().Index, update) {
+		return nil
+	}
+
+	return func(ownership *network.StaticOwnership) error {
+		// The kernel refuses a route on a link that went down again with ENETDOWN and announces the next up.
+		if err := network.ApplyStaticRoutes(value, link, adopt, ownership); err != nil && !errors.Is(err, unix.ENETDOWN) {
+			return fmt.Errorf("reinstall the configured routes after %s came up: %w", link.Attrs().Name, err)
+		}
+
+		return nil
+	}
+}
+
+// Linux deletes a link's IPv4 routes when the link goes administratively down
+// and marks them linkdown on a carrier loss.
+func linkCameUpAdministratively(linkIndex int, update netlink.LinkUpdate) bool {
+	return update.Header.Type == unix.RTM_NEWLINK && update.Attrs().Index == linkIndex && update.Attrs().Flags&net.FlagUp != 0
 }
 
 func unexpectedProcessExit(name string, err error) error {

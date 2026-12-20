@@ -158,7 +158,7 @@ func (watch *leaseAddressWatch) run(ctx context.Context, updates <-chan netlink.
 			return
 		case update, ok := <-updates:
 			if !ok {
-				reportAddressSubscriptionClosedUnlessContextEnded(ctx, failures)
+				reportSubscriptionClosedUnlessContextEnded(ctx, failures, errAddressSubscriptionClosed)
 
 				return
 			}

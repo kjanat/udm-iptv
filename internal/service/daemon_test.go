@@ -12,6 +12,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/mroute"
@@ -59,27 +60,150 @@ func TestStaticAddressDeletionRecognition(t *testing.T) {
 	}
 }
 
-func TestStaticNetworkRestorationReportsAClosedAddressSubscriptionOnlyWhileRunning(t *testing.T) {
+func TestStaticNetworkRestorationReportsAClosedSubscriptionOnlyWhileRunning(t *testing.T) {
 	t.Parallel()
-	failures := make(chan error, 1)
-	closedUpdates := make(chan netlink.AddrUpdate)
-	close(closedUpdates)
-	ended, cancel := context.WithCancel(t.Context())
-	cancel()
-	(&Daemon{StateDir: t.TempDir()}).restoreStaticNetwork(ended, config.Config{}, config.Addressing{}, claimedNetwork{}, closedUpdates, failures)
-	select {
-	case err := <-failures:
-		t.Fatalf("failure after the context ended: %v", err)
-	default:
-	}
-	(&Daemon{StateDir: t.TempDir()}).restoreStaticNetwork(t.Context(), config.Config{}, config.Addressing{}, claimedNetwork{}, closedUpdates, failures)
-	select {
-	case err := <-failures:
-		if !errors.Is(err, errAddressSubscriptionClosed) {
-			t.Fatalf("failure = %v, want %v", err, errAddressSubscriptionClosed)
+	closedAddresses := make(chan netlink.AddrUpdate)
+	close(closedAddresses)
+	closedLinks := make(chan netlink.LinkUpdate)
+	close(closedLinks)
+	for name, test := range map[string]struct {
+		changes staticNetworkChanges
+		want    error
+	}{
+		"address": {staticNetworkChanges{addresses: closedAddresses}, errAddressSubscriptionClosed},
+		"link":    {staticNetworkChanges{links: closedLinks}, errLinkSubscriptionClosed},
+	} {
+		failures := make(chan error, 1)
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		(&Daemon{StateDir: t.TempDir()}).restoreStaticNetwork(ended, config.Config{}, config.Addressing{}, claimedNetwork{}, test.changes, failures)
+		select {
+		case err := <-failures:
+			t.Errorf("%s: failure after the context ended: %v", name, err)
+		default:
 		}
-	default:
-		t.Fatal("a closed address subscription reported no failure")
+		(&Daemon{StateDir: t.TempDir()}).restoreStaticNetwork(t.Context(), config.Config{}, config.Addressing{}, claimedNetwork{}, test.changes, failures)
+		select {
+		case err := <-failures:
+			if !errors.Is(err, test.want) {
+				t.Errorf("%s: failure = %v, want %v", name, err, test.want)
+			}
+		default:
+			t.Errorf("a closed %s subscription reported no failure", name)
+		}
+	}
+}
+
+func syntheticLinkUpdate(messageType uint16, index int, flags net.Flags) netlink.LinkUpdate {
+	return netlink.LinkUpdate{Header: unix.NlMsghdr{Type: messageType}, Link: &netlink.Device{Index: index, Flags: flags}}
+}
+
+func TestStaticRouteReapplicationFollowsTheLinkComingUp(t *testing.T) {
+	t.Parallel()
+	link := &netlink.Dummy{Index: 8}
+	value := config.Config{WAN: config.WAN{StaticRoutes: []string{"198.51.100.0/24"}}}
+	withoutRoutes := value
+	withoutRoutes.WAN.StaticRoutes = nil
+	for name, test := range map[string]struct {
+		value  config.Config
+		update netlink.LinkUpdate
+		want   bool
+	}{
+		"link up":            {value, syntheticLinkUpdate(unix.RTM_NEWLINK, 8, net.FlagUp), true},
+		"link up, carrier":   {value, syntheticLinkUpdate(unix.RTM_NEWLINK, 8, net.FlagUp|net.FlagRunning), true},
+		"link up, no routes": {withoutRoutes, syntheticLinkUpdate(unix.RTM_NEWLINK, 8, net.FlagUp), false},
+		"link down":          {value, syntheticLinkUpdate(unix.RTM_NEWLINK, 8, 0), false},
+		"other link up":      {value, syntheticLinkUpdate(unix.RTM_NEWLINK, 9, net.FlagUp), false},
+		"link deleted":       {value, syntheticLinkUpdate(unix.RTM_DELLINK, 8, net.FlagUp), false},
+	} {
+		if got := staticRouteReapplicationAfterTheLinkComesUp(test.value, link, false, test.update) != nil; got != test.want {
+			t.Errorf("%s: reapplies %t, want %t", name, got, test.want)
+		}
+	}
+}
+
+// linkReaderShapedLikeNetlinkV131 copies the send and close order of vishvananda/netlink v1.3.1 linkSubscribeAt.
+func linkReaderShapedLikeNetlinkV131(pending netlink.LinkUpdate, count int, exited chan<- struct{}) netlinkLinkSubscriber {
+	return func(updates chan<- netlink.LinkUpdate, done <-chan struct{}, options netlink.LinkSubscribeOptions) error {
+		go func() {
+			defer close(exited)
+			defer close(updates)
+			for range count {
+				updates <- pending
+			}
+			<-done
+			options.ErrorCallback(errInjectedAddressReceive)
+		}()
+
+		return nil
+	}
+}
+
+func TestStaticReconcilerStopsTheLinkReaderBlockedOnAFullBufferAfterTheRecordIsReleased(t *testing.T) {
+	t.Parallel()
+	link := &netlink.Dummy{Index: 8}
+	value := config.Config{WAN: config.WAN{StaticRoutes: []string{"198.51.100.0/24"}}}
+	record, err := loadStaticRecord(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.release(func(*network.StaticOwnership) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	addressReaderExited := make(chan struct{})
+	subscribers := staticNetworkSubscribers{
+		addresses: readerShapedLikeNetlinkV131(0, addressReaderExited),
+		links:     linkReaderShapedLikeNetlinkV131(syntheticLinkUpdate(unix.RTM_NEWLINK, 8, net.FlagUp), 4*linkUpdateBuffer, exited),
+	}
+	if _, err := (&Daemon{StateDir: t.TempDir()}).startStaticReconcilerThrough(t.Context(), subscribers, value, config.Addressing{}, claimedNetwork{link: link, static: record}); err != nil {
+		t.Fatal(err)
+	}
+	for name, reader := range map[string]<-chan struct{}{"link": exited, "address": addressReaderExited} {
+		select {
+		case <-reader:
+		case <-time.After(time.Second):
+			t.Fatalf("the netlink %s reader outlived the reconciler of a released record", name)
+		}
+	}
+}
+
+func TestStaticReconcilerRefusedLinkSubscriptionStopsTheAddressReader(t *testing.T) {
+	t.Parallel()
+	addressReaderExited := make(chan struct{})
+	refusingLinkSubscriber := func(chan<- netlink.LinkUpdate, <-chan struct{}, netlink.LinkSubscribeOptions) error {
+		return errInjectedAddressSubscription
+	}
+	subscribers := staticNetworkSubscribers{addresses: readerShapedLikeNetlinkV131(0, addressReaderExited), links: refusingLinkSubscriber}
+	failures, err := (&Daemon{StateDir: t.TempDir()}).startStaticReconcilerThrough(t.Context(), subscribers, config.Config{}, config.Addressing{}, claimedNetwork{})
+	if !errors.Is(err, errInjectedAddressSubscription) || failures != nil {
+		t.Fatalf("reconciler = (%v, %v), want (nil, %v)", failures, err, errInjectedAddressSubscription)
+	}
+	select {
+	case <-addressReaderExited:
+	case <-time.After(time.Second):
+		t.Fatal("a refused link subscription left the address reader running")
+	}
+}
+
+func TestStaticReconcilerRefusedAddressSubscriptionOpensNoLinkReader(t *testing.T) {
+	t.Parallel()
+	refusingAddressSubscriber := func(chan<- netlink.AddrUpdate, <-chan struct{}, netlink.AddrSubscribeOptions) error {
+		return errInjectedAddressSubscription
+	}
+	linkSubscribed := false
+	linkSubscriber := func(chan<- netlink.LinkUpdate, <-chan struct{}, netlink.LinkSubscribeOptions) error {
+		linkSubscribed = true
+
+		return nil
+	}
+	subscribers := staticNetworkSubscribers{addresses: refusingAddressSubscriber, links: linkSubscriber}
+	failures, err := (&Daemon{StateDir: t.TempDir()}).startStaticReconcilerThrough(t.Context(), subscribers, config.Config{}, config.Addressing{}, claimedNetwork{})
+	if !errors.Is(err, errInjectedAddressSubscription) || failures != nil {
+		t.Fatalf("reconciler = (%v, %v), want (nil, %v)", failures, err, errInjectedAddressSubscription)
+	}
+	if linkSubscribed {
+		t.Fatal("a refused address subscription opened a link reader")
 	}
 }
 
