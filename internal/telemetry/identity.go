@@ -129,7 +129,7 @@ func (r *Reporter) networkEnabled() bool {
 	}
 	value, err := config.Load(r.configPath)
 	if err != nil {
-		r.deliveryIssue("network", "read reporting settings: "+err.Error())
+		r.countDeliveryFailure("network", deliveryFailureSettingsUnreadable)
 		return false
 	}
 	return value.Telemetry.RemoteReportingConsented() && value.Telemetry.NetworkIdentity

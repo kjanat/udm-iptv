@@ -48,7 +48,7 @@ func TestIdentityCorruptionIsCountedWithoutReplacingEvidence(t *testing.T) {
 	if err := atomicfile.Write(path, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r.installationID() != "" || len(r.deliveryCounts) != 1 {
+	if r.installationID() != "" || r.deliveryFailureCountsBySignalAndCategory[deliveryFailureCounterKey{signal: "identity", category: deliveryFailureMalformedData}] != 1 {
 		t.Fatal("corrupt identity was silently replaced or ignored")
 	}
 	data, err := os.ReadFile(path)

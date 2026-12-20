@@ -69,22 +69,23 @@ type undeliveredConfigurationReport struct {
 }
 
 type researchReport struct {
-	Proxies           proxyinventory.Inventory `json:"proxies,omitempty"`
-	Schema            int                      `json:"schema"`
-	InstallationID    string                   `json:"installation_id"`
-	Kind              string                   `json:"kind"`
-	Revision          uint64                   `json:"revision"`
-	PreviousRevision  uint64                   `json:"previous_revision"`
-	AppliedRevision   uint64                   `json:"applied_revision"`
-	ChangedFields     []string                 `json:"changed_fields,omitempty"`
-	LastSavedChange   time.Time                `json:"last_saved_change"`
-	LastAppliedChange time.Time                `json:"last_applied_change"`
-	Settings          *config.Config           `json:"settings,omitempty"`
-	Applied           bool                     `json:"applied"`
-	Feedback          string                   `json:"feedback,omitempty"`
-	ConfirmedProvider string                   `json:"user_confirmed_provider,omitempty"`
-	Network           *NetworkIdentity         `json:"network,omitempty"`
-	Observation       *Observation             `json:"observation,omitempty"`
+	Proxies                           proxyinventory.Inventory                   `json:"proxies,omitempty"`
+	Schema                            int                                        `json:"schema"`
+	InstallationID                    string                                     `json:"installation_id"`
+	Kind                              string                                     `json:"kind"`
+	Revision                          uint64                                     `json:"revision"`
+	PreviousRevision                  uint64                                     `json:"previous_revision"`
+	AppliedRevision                   uint64                                     `json:"applied_revision"`
+	ChangedFields                     []string                                   `json:"changed_fields,omitempty"`
+	LastSavedChange                   time.Time                                  `json:"last_saved_change"`
+	LastAppliedChange                 time.Time                                  `json:"last_applied_change"`
+	Settings                          *config.Config                             `json:"settings,omitempty"`
+	Applied                           bool                                       `json:"applied"`
+	Feedback                          string                                     `json:"feedback,omitempty"`
+	ConfirmedProvider                 string                                     `json:"user_confirmed_provider,omitempty"`
+	Network                           *NetworkIdentity                           `json:"network,omitempty"`
+	Observation                       *Observation                               `json:"observation,omitempty"`
+	DeliveryFailuresSinceProcessStart []deliveryFailureCountForObservationReport `json:"delivery_failures_since_process_start,omitempty"`
 }
 
 // Observation describes measurements, never an inferred customer satisfaction.
@@ -104,7 +105,7 @@ func (r *Reporter) researchEnabled() bool {
 	}
 	value, err := config.Load(r.configPath)
 	if err != nil {
-		r.deliveryIssue("presets", "read reporting settings: "+err.Error())
+		r.countDeliveryFailure("presets", deliveryFailureSettingsUnreadable)
 		return false
 	}
 	return value.Telemetry.RemoteReportingConsented() && value.Telemetry.Presets
@@ -370,9 +371,10 @@ func (r *Reporter) RecordObservation(ctx context.Context, observation Observatio
 	}
 	if hasUndelivered {
 		if err := r.sendConfigurationReportAndMarkItDelivered(ctx, undelivered); err != nil {
-			r.deliveryIssue("presets", "retry undelivered configuration report: "+err.Error())
+			r.countDeliveryFailureClassifiedFromError("presets", err)
 		}
 	}
+	report.DeliveryFailuresSinceProcessStart = r.deliveryFailureCountsForObservationReport()
 	return r.sendResearch(ctx, report)
 }
 
@@ -442,13 +444,13 @@ func (r *Reporter) sendResearch(ctx context.Context, report researchReport) erro
 func (r *Reporter) filterResearchLog(log *sentry.Log) *sentry.Log {
 	raw, ok := log.Attributes["research.report"]
 	if !ok {
-		r.deliveryIssue("presets", "research log lacks its report payload")
+		r.countDeliveryFailure("presets", deliveryFailureMalformedData)
 		return nil
 	}
 	text, _ := raw.AsInterface().(string)
 	var report researchReport
 	if err := json.Unmarshal([]byte(text), &report); err != nil {
-		r.deliveryIssue("presets", "decode research payload: "+err.Error())
+		r.countDeliveryFailureClassifiedFromError("presets", err)
 		return nil
 	}
 	if report.Observation != nil {
@@ -462,7 +464,7 @@ func (r *Reporter) filterResearchLog(log *sentry.Log) *sentry.Log {
 	}
 	payload, err := json.Marshal(report)
 	if err != nil {
-		r.deliveryIssue("presets", "encode research payload: "+err.Error())
+		r.countDeliveryFailureClassifiedFromError("presets", err)
 		return nil
 	}
 	attrs := r.attributes()
@@ -480,18 +482,18 @@ func (r *Reporter) installationID() string {
 		return r.createInstallationID()
 	}
 	if err != nil {
-		r.deliveryIssue("identity", "open installation identity: "+err.Error())
+		r.countDeliveryFailureClassifiedFromError("identity", err)
 		return ""
 	}
 	file := os.NewFile(uintptr(fd), "research-state")
 	defer func() { _ = file.Close() }()
 	var state researchState
 	if err := json.NewDecoder(io.LimitReader(file, researchStateLimit)).Decode(&state); err != nil {
-		r.deliveryIssue("identity", "decode installation identity: "+err.Error())
+		r.countDeliveryFailureClassifiedFromError("identity", err)
 		return ""
 	}
 	if !validIdentity(state.ID) {
-		r.deliveryIssue("identity", errInvalidIdentity.Error())
+		r.countDeliveryFailure("identity", deliveryFailureMalformedData)
 		return ""
 	}
 
@@ -511,7 +513,7 @@ func (r *Reporter) correlationEnabled() bool {
 	}
 	value, err := config.Load(r.configPath)
 	if err != nil {
-		r.deliveryIssue("identity", "read reporting settings: "+err.Error())
+		r.countDeliveryFailure("identity", deliveryFailureSettingsUnreadable)
 		return false
 	}
 	return operationalReporting(value.Telemetry)
@@ -523,7 +525,7 @@ func (r *Reporter) createInstallationID() string {
 		id = state.ID
 		return nil
 	}); err != nil {
-		r.deliveryIssue("identity", "persist installation identity: "+err.Error())
+		r.countDeliveryFailureClassifiedFromError("identity", err)
 		return ""
 	}
 	return id

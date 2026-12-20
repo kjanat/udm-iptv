@@ -157,11 +157,11 @@ func TestDeliveryFailuresStayOffStderr(t *testing.T) {
 		}
 	}
 	r.Close()
-	if r.deliveryCounts["logs: telemetry daily budget exhausted"] != 2 {
-		t.Fatalf("daily drops not counted: %v", r.deliveryCounts)
+	if r.deliveryFailureCountsBySignalAndCategory[deliveryFailureCounterKey{signal: "logs", category: deliveryFailureDailyBudgetExhausted}] != 2 {
+		t.Fatalf("daily drops not counted: %v", r.deliveryFailureCountsBySignalAndCategory)
 	}
-	if r.deliveryCounts["logs: per-minute telemetry budget exhausted"] != 2 || r.deliveryCounts["flush: queued telemetry did not drain before the deadline"] != 1 {
-		t.Fatalf("delivery failures not counted: %v", r.deliveryCounts)
+	if r.deliveryFailureCountsBySignalAndCategory[deliveryFailureCounterKey{signal: "logs", category: deliveryFailureMinuteBudgetExhausted}] != 2 || r.deliveryFailureCountsBySignalAndCategory[deliveryFailureCounterKey{signal: "flush", category: deliveryFailureFlushTimeout}] != 1 {
+		t.Fatalf("delivery failures not counted: %v", r.deliveryFailureCountsBySignalAndCategory)
 	}
 	assertQuiet()
 	if r.client.Options().DisableClientReports {
@@ -176,8 +176,8 @@ func TestBreadcrumbEvictionsAreCountedLocally(t *testing.T) {
 	}
 	r.failure(t.Context(), "install", errOperationFailed, false)
 	r.Close()
-	if len(failureEvents(transport.events)[0].Breadcrumbs) != maxBreadcrumbs || r.deliveryCounts["breadcrumbs: oldest breadcrumb evicted by SDK history limit"] != 2 {
-		t.Fatalf("eviction count missing or history limit changed: %v", r.deliveryCounts)
+	if len(failureEvents(transport.events)[0].Breadcrumbs) != maxBreadcrumbs || r.deliveryFailureCountsBySignalAndCategory[deliveryFailureCounterKey{signal: "breadcrumbs", category: deliveryFailureBreadcrumbEvicted}] != 2 {
+		t.Fatalf("eviction count missing or history limit changed: %v", r.deliveryFailureCountsBySignalAndCategory)
 	}
 }
 
@@ -199,8 +199,8 @@ func TestTransportRejectionIsCountedLocally(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	if r.deliveryCounts["transport: server rejected telemetry: HTTP 413"] != 1 {
-		t.Fatalf("rejection not counted: %v", r.deliveryCounts)
+	if r.deliveryFailureCountsBySignalAndCategory[deliveryFailureCounterKey{signal: "transport", category: deliveryFailureServerRejected}] != 1 {
+		t.Fatalf("rejection not counted: %v", r.deliveryFailureCountsBySignalAndCategory)
 	}
 }
 
@@ -220,8 +220,8 @@ func TestTransportHonorsRevocationBeforeClientReportDelivery(t *testing.T) {
 	if response != nil {
 		defer func() { _ = response.Body.Close() }()
 	}
-	if !errors.Is(err, errTelemetryDisabled) || response != nil || len(r.deliveryCounts) != 0 {
-		t.Fatalf("explicit opt-out sent traffic or counted a failure: response=%v err=%v counts=%v", response, err, r.deliveryCounts)
+	if !errors.Is(err, errTelemetryDisabled) || response != nil || len(r.deliveryFailureCountsBySignalAndCategory) != 0 {
+		t.Fatalf("explicit opt-out sent traffic or counted a failure: response=%v err=%v counts=%v", response, err, r.deliveryFailureCountsBySignalAndCategory)
 	}
 }
 

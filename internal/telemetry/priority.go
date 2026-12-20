@@ -72,7 +72,7 @@ func (r *Reporter) warningOccurrences(message string, now time.Time) uint64 {
 	}
 	count, err := persistedWarning(r.stateDir, key, now)
 	if err != nil {
-		r.deliveryIssue("logs", "coalesce warning: "+err.Error())
+		r.countDeliveryFailureClassifiedFromError("logs", err)
 		return 0
 	}
 	return count

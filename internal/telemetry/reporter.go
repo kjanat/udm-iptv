@@ -112,29 +112,29 @@ func hasPreviewIdentifier(version string) bool {
 // Reporter sends bounded telemetry events to Sentry.
 // It is safe to call its methods concurrently.
 type Reporter struct {
-	client            *sentry.Client
-	hub               *sentry.Hub
-	settings          config.Telemetry
-	configPath        string
-	stateDir          string
-	release           string
-	environment       string
-	dist              string
-	vcsModified       string
-	goVersion         string
-	mu                sync.Mutex
-	window            time.Time
-	counts            map[string]int
-	breadcrumbCount   uint64
-	metadata          map[string]string
-	proxies           proxyinventory.Inventory
-	networkIdentity   *NetworkIdentity
-	networkIdentityAt time.Time
-	outputTails       map[string]*outputTail
-	savedLogsOptOut   logsOptOutParsedFromTheSavedConfiguration
-	warnings          map[string]warningRecord
-	deliveryMu        sync.Mutex
-	deliveryCounts    map[string]uint64
+	client                                   *sentry.Client
+	hub                                      *sentry.Hub
+	settings                                 config.Telemetry
+	configPath                               string
+	stateDir                                 string
+	release                                  string
+	environment                              string
+	dist                                     string
+	vcsModified                              string
+	goVersion                                string
+	mu                                       sync.Mutex
+	window                                   time.Time
+	counts                                   map[string]int
+	breadcrumbCount                          uint64
+	metadata                                 map[string]string
+	proxies                                  proxyinventory.Inventory
+	networkIdentity                          *NetworkIdentity
+	networkIdentityAt                        time.Time
+	outputTails                              map[string]*outputTail
+	savedLogsOptOut                          logsOptOutParsedFromTheSavedConfiguration
+	warnings                                 map[string]warningRecord
+	deliveryMu                               sync.Mutex
+	deliveryFailureCountsBySignalAndCategory map[deliveryFailureCounterKey]uint64
 }
 
 // New returns a Reporter that sends events to Sentry, or
@@ -160,7 +160,7 @@ func newReporter(settings config.Telemetry, version string, transport sentry.Tra
 		settings: settings, release: "udm-iptv@" + version, environment: environmentFor(version),
 		counts: make(map[string]int),
 		dist:   stamp.revision, vcsModified: stamp.modified, goVersion: stamp.toolchain,
-		deliveryCounts: make(map[string]uint64),
+		deliveryFailureCountsBySignalAndCategory: make(map[deliveryFailureCounterKey]uint64),
 	}
 	if !reportingEnabled(settings) {
 		return r, nil
@@ -205,7 +205,7 @@ func (r *Reporter) allow(kind string, maximum int) bool {
 	if r.configPath != "" {
 		value, err := config.Load(r.configPath)
 		if err != nil {
-			r.deliveryIssue(kind, "cannot read telemetry settings: "+err.Error())
+			r.countDeliveryFailure(kind, deliveryFailureSettingsUnreadable)
 			return false
 		}
 		if !value.Telemetry.RemoteReportingConsented() {
@@ -221,12 +221,12 @@ func (r *Reporter) allow(kind string, maximum int) bool {
 		clear(r.counts)
 	}
 	if r.counts[kind] >= maximum {
-		r.deliveryIssue(kind, "per-minute telemetry budget exhausted")
+		r.countDeliveryFailure(kind, deliveryFailureMinuteBudgetExhausted)
 		return false
 	}
 	if r.stateDir != "" {
 		if err := allowPersistedReason(r.stateDir, kind, maximum, time.Now()); err != nil {
-			r.deliveryIssue(kind, err.Error())
+			r.countDeliveryFailureClassifiedFromError(kind, err)
 			return false
 		}
 	}
@@ -370,7 +370,7 @@ func (r *Reporter) countBreadcrumb(breadcrumb *sentry.Breadcrumb, _ *sentry.Brea
 	evicted := r.breadcrumbCount > maxBreadcrumbs
 	r.mu.Unlock()
 	if evicted {
-		r.deliveryIssue("breadcrumbs", "oldest breadcrumb evicted by SDK history limit")
+		r.countDeliveryFailure("breadcrumbs", deliveryFailureBreadcrumbEvicted)
 	}
 	return breadcrumb
 }
@@ -515,7 +515,7 @@ func (r *Reporter) MetricsEnabled() bool {
 	}
 	value, err := config.Load(r.configPath)
 	if err != nil {
-		r.deliveryIssue("metrics", "cannot read telemetry settings: "+err.Error())
+		r.countDeliveryFailure("metrics", deliveryFailureSettingsUnreadable)
 		return false
 	}
 	return value.Telemetry.RemoteReportingConsented() && value.Telemetry.Metrics

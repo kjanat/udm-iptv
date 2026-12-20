@@ -109,8 +109,8 @@ func TestFailedConfigurationRetryDuringObservationIsCountedAndStaysUndelivered(t
 	if len(transport.events) != 0 {
 		t.Fatalf("rate-limited reports sent %d events", len(transport.events))
 	}
-	if r.deliveryCounts["presets: retry undelivered configuration report: queue configuration: "+errResearchNotQueued.Error()] != 1 {
-		t.Fatalf("failed retry was not counted: %v", r.deliveryCounts)
+	if r.deliveryFailureCountsBySignalAndCategory[deliveryFailureCounterKey{signal: "presets", category: deliveryFailureReportNotQueued}] != 1 {
+		t.Fatalf("failed retry was not counted: %v", r.deliveryFailureCountsBySignalAndCategory)
 	}
 	undelivered := loadResearchStateOfReporter(t, r).UndeliveredConfigurationReport
 	if undelivered == nil || undelivered.PreviousRevision != 0 || len(undelivered.ChangedFields) == 0 || !undelivered.Applied {
