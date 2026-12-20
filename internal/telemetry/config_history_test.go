@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -450,14 +451,20 @@ const testUserAgent = "udm-iptv/5.0.0-test"
 // name; the kernel has no route to offer.
 func testSources(server *httptest.Server, ptr func(context.Context, string) ([]string, error)) lookupSources {
 	return lookupSources{
-		egress:    func() (netip.Addr, error) { return netip.Addr{}, errNoEgress },
-		client:    server.Client(),
-		endpoint:  server.URL,
-		userAgent: testUserAgent,
-		ptr:       ptr,
-		catalog:   config.DefaultCatalog(),
-		budget:    lookupTestBudgets,
+		egress:     func() (netip.Addr, error) { return netip.Addr{}, errNoEgress },
+		client:     server.Client(),
+		endpoint:   server.URL,
+		userAgent:  testUserAgent,
+		reverseDNS: reverseDNSResolverFunc(ptr),
+		catalog:    config.DefaultCatalog(),
+		budget:     lookupTestBudgets,
 	}
+}
+
+type reverseDNSResolverFunc func(context.Context, string) ([]string, error)
+
+func (lookup reverseDNSResolverFunc) LookupAddr(ctx context.Context, address string) ([]string, error) {
+	return lookup(ctx, address)
 }
 
 func blockingPTR(ctx context.Context, _ string) ([]string, error) {
@@ -539,6 +546,7 @@ func TestNetworkLookupTakesTheASNFromTheEdge(t *testing.T) {
 	want := NetworkIdentity{
 		IP: "11.22.33.44", IPSource: ipSourceEdge, ASN: "AS1136", ASNSource: asnSourceEdge, Provider: "kpn", Method: "asn",
 		Confidence: "medium", Status: "ip-and-asn", HTTPSMillis: result.HTTPSMillis, ObservedAt: result.ObservedAt,
+		HTTPSLookupOutcome: lookupPhaseAnswered,
 	}
 	if result != want {
 		t.Fatalf("edge lookup:\n got %+v\nwant %+v", result, want)
@@ -570,6 +578,9 @@ func TestNetworkLookupKeepsAnUnknownASNAndTriesReverseDNS(t *testing.T) {
 	if !called || result.ASN != "AS64496" || result.Status != "ip-and-asn" || result.PTR != "customer.kpn.net." || result.Provider != "kpn" || result.Method != "ptr-suffix" {
 		t.Fatalf("unknown ASN: %+v", result)
 	}
+	if result.HTTPSLookupOutcome != lookupPhaseAnswered || result.PTRLookupOutcome != lookupPhaseAnswered {
+		t.Fatalf("unknown ASN outcomes: %+v", result)
+	}
 }
 
 // When the edge is down, a public WAN address still gets its reverse DNS
@@ -585,6 +596,9 @@ func TestNetworkLookupSurvivesAnEdgeFailureWithAWANAddress(t *testing.T) {
 	}
 	if !strings.HasPrefix(result.LookupError, "request edge identity:") || !strings.Contains(result.LookupError, "; reverse DNS lookup:") {
 		t.Fatalf("edge failure error: %q", result.LookupError)
+	}
+	if result.HTTPSLookupOutcome != lookupPhaseFailed || result.PTRLookupOutcome != lookupPhaseTimedOut {
+		t.Fatalf("edge failure outcomes: %+v", result)
 	}
 }
 
@@ -621,12 +635,19 @@ func publicIPServer(t *testing.T, delay time.Duration) *httptest.Server {
 // Each phase has its own deadline and its own elapsed time.
 func TestNetworkLookupSlowHTTPSLeavesTheDNSBudgetUntouched(t *testing.T) {
 	slow := publicIPServer(t, 10*lookupTestBudget)
-	result := lookupNetwork(context.Background(), testSources(slow, blockingPTR))
+	result := lookupNetwork(context.Background(), testSources(slow, func(context.Context, string) ([]string, error) {
+		t.Error("reverse DNS lookup ran without an address")
+
+		return nil, nil
+	}))
 	if result.IP != "" || result.Status != "unavailable" || !strings.HasPrefix(result.LookupError, "request edge identity:") {
 		t.Fatalf("slow HTTPS: %+v", result)
 	}
 	if result.HTTPSMillis < lookupTestBudget.Milliseconds() || result.PTRMillis != 0 {
 		t.Fatalf("slow HTTPS timing: %+v", result)
+	}
+	if result.HTTPSLookupOutcome != lookupPhaseTimedOut || result.PTRLookupOutcome != "" {
+		t.Fatalf("slow HTTPS outcomes: %+v", result)
 	}
 }
 
@@ -639,23 +660,119 @@ func TestNetworkLookupSlowResolverKeepsTheIP(t *testing.T) {
 	if result.PTRMillis < lookupTestBudget.Milliseconds() {
 		t.Fatalf("slow resolver timing: %+v", result)
 	}
+	if result.HTTPSLookupOutcome != lookupPhaseAnswered || result.PTRLookupOutcome != lookupPhaseTimedOut {
+		t.Fatalf("slow resolver outcomes: %+v", result)
+	}
+}
+
+func TestNetworkLookupNamesEachReverseDNSFailure(t *testing.T) {
+	for name, test := range map[string]struct {
+		failure *net.DNSError
+		outcome lookupPhaseOutcome
+	}{
+		"resolver timeout": {&net.DNSError{Err: "i/o timeout", Name: "44.33.22.11.in-addr.arpa.", IsTimeout: true}, lookupPhaseTimedOut},
+		"server failure":   {&net.DNSError{Err: "server misbehaving", Name: "44.33.22.11.in-addr.arpa.", IsTemporary: true}, lookupPhaseFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fast := publicIPServer(t, 0)
+			result := lookupNetwork(context.Background(), testSources(fast, func(context.Context, string) ([]string, error) { return nil, test.failure }))
+			if result.IP != "11.22.33.44" || result.Status != "ip-only" || !strings.Contains(result.LookupError, test.failure.Err) {
+				t.Fatalf("%s: %+v", name, result)
+			}
+			if result.PTRLookupOutcome != test.outcome {
+				t.Fatalf("%s outcome: %+v", name, result)
+			}
+		})
+	}
+}
+
+func nxdomainPTR(_ context.Context, address string) ([]string, error) {
+	return nil, &net.DNSError{Err: "no such host", Name: address, IsNotFound: true}
 }
 
 func TestNetworkLookupWithoutAPTRRecordIsIPOnly(t *testing.T) {
-	fast := publicIPServer(t, 0)
-	result := lookupNetwork(context.Background(), testSources(fast, noPTR))
-	if result.IP != "11.22.33.44" || result.Status != "ip-only" || result.LookupError != "" {
-		t.Fatalf("no PTR record: %+v", result)
+	for name, resolver := range map[string]func(context.Context, string) ([]string, error){"empty answer": noPTR, "NXDOMAIN": nxdomainPTR} {
+		t.Run(name, func(t *testing.T) {
+			fast := publicIPServer(t, 0)
+			result := lookupNetwork(context.Background(), testSources(fast, resolver))
+			if result.IP != "11.22.33.44" || result.Status != "ip-only" || result.LookupError != "" {
+				t.Fatalf("missing PTR: %+v", result)
+			}
+			if result.HTTPSLookupOutcome != lookupPhaseAnswered || result.PTRLookupOutcome != lookupPhaseNotFound {
+				t.Fatalf("missing PTR outcomes: %+v", result)
+			}
+		})
+	}
+}
+
+const patientLookupBudget = 10 * time.Second
+
+func assertPromptCancellation(t *testing.T, started time.Time, result NetworkIdentity, httpsOutcome lookupPhaseOutcome) {
+	t.Helper()
+	if elapsed := time.Since(started); elapsed >= patientLookupBudget/10 {
+		t.Fatalf("cancelled lookup took %v", elapsed)
+	}
+	if result.IP != "11.22.33.44" || result.Status != "ip-only" || !strings.Contains(result.LookupError, context.Canceled.Error()) {
+		t.Fatalf("cancelled lookup: %+v", result)
+	}
+	if result.HTTPSLookupOutcome != httpsOutcome || result.PTRLookupOutcome != lookupPhaseCancelledByCaller {
+		t.Fatalf("cancelled lookup outcomes: %+v", result)
 	}
 }
 
 func TestNetworkLookupReportsCallerCancellation(t *testing.T) {
-	fast := publicIPServer(t, 0)
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	result := lookupNetwork(cancelled, testSources(fast, blockingPTR))
-	if result.IP != "" || !strings.HasPrefix(result.LookupError, "request edge identity:") || !strings.Contains(result.LookupError, context.Canceled.Error()) {
-		t.Fatalf("cancelled caller: %+v", result)
+	t.Run("before the lookup", func(t *testing.T) {
+		fast := publicIPServer(t, 0)
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		result := lookupNetwork(cancelled, testSources(fast, blockingPTR))
+		if result.IP != "" || !strings.HasPrefix(result.LookupError, "request edge identity:") || !strings.Contains(result.LookupError, context.Canceled.Error()) {
+			t.Fatalf("cancelled caller: %+v", result)
+		}
+		if result.HTTPSLookupOutcome != lookupPhaseCancelledByCaller || result.PTRLookupOutcome != "" {
+			t.Fatalf("cancelled caller outcomes: %+v", result)
+		}
+	})
+	t.Run("during HTTPS", func(t *testing.T) {
+		cancelled, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			cancel()
+			<-r.Context().Done()
+		}))
+		t.Cleanup(server.Close)
+		sources := testSources(server, blockingPTR)
+		sources.egress = func() (netip.Addr, error) { return netip.MustParseAddr("11.22.33.44"), nil }
+		sources.budget = lookupBudget{https: patientLookupBudget, ptr: patientLookupBudget}
+		started := time.Now()
+		result := lookupNetwork(cancelled, sources)
+		assertPromptCancellation(t, started, result, lookupPhaseCancelledByCaller)
+	})
+	t.Run("during reverse DNS", func(t *testing.T) {
+		cancelled, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sources := testSources(publicIPServer(t, 0), func(ctx context.Context, address string) ([]string, error) {
+			cancel()
+
+			return blockingPTR(ctx, address)
+		})
+		sources.budget = lookupBudget{https: patientLookupBudget, ptr: patientLookupBudget}
+		started := time.Now()
+		result := lookupNetwork(cancelled, sources)
+		assertPromptCancellation(t, started, result, lookupPhaseAnswered)
+	})
+}
+
+func TestNetworkLookupAsksTheSystemResolver(t *testing.T) {
+	sources := productionLookupSources("5.0.0-test")
+	if sources.reverseDNS != reverseDNSResolver(net.DefaultResolver) {
+		t.Fatalf("reverse DNS resolver = %#v", sources.reverseDNS)
+	}
+	if net.DefaultResolver.Dial != nil {
+		t.Fatal("system resolver has a custom dialer")
+	}
+	if sources.budget != defaultLookupBudget() {
+		t.Fatalf("lookup budget = %+v", sources.budget)
 	}
 }
 

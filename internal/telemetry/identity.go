@@ -33,6 +33,39 @@ type NetworkIdentity struct {
 	HTTPSMillis int64     `json:"https_ms,omitempty"`
 	PTRMillis   int64     `json:"ptr_ms,omitempty"`
 	ObservedAt  time.Time `json:"observed_at,omitzero"`
+
+	HTTPSLookupOutcome lookupPhaseOutcome `json:"https_outcome,omitempty"`
+	PTRLookupOutcome   lookupPhaseOutcome `json:"ptr_outcome,omitempty"`
+}
+
+type lookupPhaseOutcome string
+
+const (
+	lookupPhaseAnswered          lookupPhaseOutcome = "answered"
+	lookupPhaseNotFound          lookupPhaseOutcome = "not-found"
+	lookupPhaseTimedOut          lookupPhaseOutcome = "timed-out"
+	lookupPhaseCancelledByCaller lookupPhaseOutcome = "cancelled"
+	lookupPhaseFailed            lookupPhaseOutcome = "failed"
+)
+
+func classifyLookupPhaseOutcome(parent context.Context, err error) lookupPhaseOutcome {
+	dnsError, isDNSError := errors.AsType[*net.DNSError](err)
+	switch {
+	case err == nil:
+		return lookupPhaseAnswered
+	case parent.Err() != nil:
+		return lookupPhaseCancelledByCaller
+	case errors.Is(err, context.DeadlineExceeded), isDNSError && dnsError.IsTimeout:
+		return lookupPhaseTimedOut
+	case isDNSError && dnsError.IsNotFound:
+		return lookupPhaseNotFound
+	default:
+		return lookupPhaseFailed
+	}
+}
+
+type reverseDNSResolver interface {
+	LookupAddr(ctx context.Context, address string) ([]string, error)
 }
 
 const unknown = "unknown"
@@ -78,13 +111,13 @@ func defaultLookupBudget() lookupBudget {
 
 // lookupSources are the ways an identity lookup learns the address and its owner.
 type lookupSources struct {
-	egress    func() (netip.Addr, error)
-	client    *http.Client
-	endpoint  string
-	userAgent string
-	ptr       func(context.Context, string) ([]string, error)
-	catalog   config.Catalog
-	budget    lookupBudget
+	egress     func() (netip.Addr, error)
+	client     *http.Client
+	endpoint   string
+	userAgent  string
+	reverseDNS reverseDNSResolver
+	catalog    config.Catalog
+	budget     lookupBudget
 }
 
 func (r *Reporter) networkEnabled() bool {
@@ -109,16 +142,21 @@ func (r *Reporter) networkEnabled() bool {
 // udm-iptv/<version> user agent. Reverse DNS through the system resolver is the
 // last resort. Each remote phase has its own deadline; no credentials are used.
 func NetworkLookup(version string) func(context.Context) NetworkIdentity {
+	sources := productionLookupSources(version)
+
+	return func(parent context.Context) NetworkIdentity { return lookupNetwork(parent, sources) }
+}
+
+func productionLookupSources(version string) lookupSources {
 	client := &http.Client{
 		Transport:     HTTPTransport(http.DefaultTransport),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	sources := lookupSources{
-		egress: network.EgressAddress, client: client, endpoint: publicIPEndpoint, userAgent: "udm-iptv/" + version,
-		ptr: net.DefaultResolver.LookupAddr, catalog: config.DefaultCatalog(), budget: defaultLookupBudget(),
-	}
 
-	return func(parent context.Context) NetworkIdentity { return lookupNetwork(parent, sources) }
+	return lookupSources{
+		egress: network.EgressAddress, client: client, endpoint: publicIPEndpoint, userAgent: "udm-iptv/" + version,
+		reverseDNS: net.DefaultResolver, catalog: config.DefaultCatalog(), budget: defaultLookupBudget(),
+	}
 }
 
 func lookupNetwork(parent context.Context, sources lookupSources) NetworkIdentity {
@@ -133,6 +171,7 @@ func lookupNetwork(parent context.Context, sources lookupSources) NetworkIdentit
 	started := time.Now()
 	edge, err := edgeLookup(parent, sources)
 	result.HTTPSMillis = time.Since(started).Milliseconds()
+	result.HTTPSLookupOutcome = classifyLookupPhaseOutcome(parent, err)
 	if err != nil {
 		result.LookupError = fmt.Sprintf("%v after %d ms", err, result.HTTPSMillis)
 		if result.IP == "" {
@@ -167,12 +206,16 @@ func pointerLookup(parent context.Context, sources lookupSources, result Network
 	ctx, cancel := context.WithTimeout(parent, sources.budget.ptr)
 	defer cancel()
 	started := time.Now()
-	names, err := sources.ptr(ctx, result.IP)
+	names, err := sources.reverseDNS.LookupAddr(ctx, result.IP)
 	result.PTRMillis = time.Since(started).Milliseconds()
-	if err != nil {
-		result.LookupError = joinErrors(result.LookupError, fmt.Sprintf("reverse DNS lookup: %v after %d ms", err, result.PTRMillis))
-	} else if len(names) != 0 {
+	result.PTRLookupOutcome = classifyLookupPhaseOutcome(parent, err)
+	switch {
+	case err == nil && len(names) != 0:
 		result.PTR = names[0]
+	case err == nil:
+		result.PTRLookupOutcome = lookupPhaseNotFound
+	case result.PTRLookupOutcome != lookupPhaseNotFound:
+		result.LookupError = joinErrors(result.LookupError, fmt.Sprintf("reverse DNS lookup: %v after %d ms", err, result.PTRMillis))
 	}
 
 	return result
@@ -281,6 +324,7 @@ func cleanIdentity(catalog config.Catalog, value NetworkIdentity) NetworkIdentit
 	result := NetworkIdentity{
 		Provider: unknown, Method: "none", Confidence: unknown, Status: "unavailable", LookupError: value.LookupError,
 		IPSource: value.IPSource, HTTPSMillis: value.HTTPSMillis, PTRMillis: value.PTRMillis, ObservedAt: value.ObservedAt,
+		HTTPSLookupOutcome: value.HTTPSLookupOutcome, PTRLookupOutcome: value.PTRLookupOutcome,
 	}
 	if value.Status == "rate-limited" {
 		result.Status = value.Status
