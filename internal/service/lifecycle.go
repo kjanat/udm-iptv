@@ -22,16 +22,13 @@ const (
 )
 
 var (
-	errJobNotDone      = errors.New("systemd job finished with status")
 	errInvalidPause    = errors.New("pause must be at least one microsecond")
 	errInvalidDeadline = errors.New("invalid resume timer deadline")
 )
 
 // LifecycleConnection is the systemd interface used to control a service and its timer.
 type LifecycleConnection interface {
-	StartUnitContext(context.Context, string, string, chan<- string) (int, error)
-	StopUnitContext(context.Context, string, string, chan<- string) (int, error)
-	RestartUnitContext(context.Context, string, string, chan<- string) (int, error)
+	SystemdUnitJobConnection
 	StartTransientUnitContext(context.Context, string, string, []systemd.Property, chan<- string) (int, error)
 	GetUnitPropertiesContext(context.Context, string) (map[string]any, error)
 	GetUnitTypePropertiesContext(context.Context, string, string) (map[string]any, error)
@@ -45,31 +42,9 @@ type Lifecycle struct {
 
 func (l Lifecycle) timer() string { return strings.TrimSuffix(l.Unit, ".service") + ".timer" }
 
-type unitJob func(context.Context, string, string, chan<- string) (int, error)
-
-func runUnitJob(ctx context.Context, job unitJob, unit string) error {
-	result := make(chan string, 1)
-	if _, err := job(ctx, unit, "replace", result); err != nil {
-		return fmt.Errorf("submit job for %s: %w", unit, err)
-	}
-	return waitUnitJob(ctx, result, unit)
-}
-
-func waitUnitJob(ctx context.Context, result <-chan string, unit string) error {
-	select {
-	case status := <-result:
-		if status != statusDone {
-			return fmt.Errorf("%w %s for %s", errJobNotDone, status, unit)
-		}
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("wait for %s: %w", unit, ctx.Err())
-	}
-}
-
 // CancelResume cancels a pending return, including before uninstalling the service.
 func (l Lifecycle) CancelResume(ctx context.Context) error {
-	err := runUnitJob(ctx, l.Connection.StopUnitContext, l.timer())
+	err := runUnitJob(ctx, l.Connection, systemdStopUnitJob, l.timer())
 	if err == nil || NoSuchUnit(err) {
 		return nil
 	}
@@ -81,7 +56,7 @@ func (l Lifecycle) Start(ctx context.Context) error {
 	if err := l.CancelResume(ctx); err != nil {
 		return err
 	}
-	return runUnitJob(ctx, l.Connection.StartUnitContext, l.Unit)
+	return runUnitJob(ctx, l.Connection, systemdStartUnitJob, l.Unit)
 }
 
 // Restart cancels a pause and restarts the service.
@@ -89,7 +64,7 @@ func (l Lifecycle) Restart(ctx context.Context) error {
 	if err := l.CancelResume(ctx); err != nil {
 		return err
 	}
-	return runUnitJob(ctx, l.Connection.RestartUnitContext, l.Unit)
+	return runUnitJob(ctx, l.Connection, systemdRestartUnitJob, l.Unit)
 }
 
 // Stop cancels a pause before stopping, so a removed service cannot be revived by a timer.
@@ -97,7 +72,7 @@ func (l Lifecycle) Stop(ctx context.Context) error {
 	if err := l.CancelResume(ctx); err != nil {
 		return err
 	}
-	return runUnitJob(ctx, l.Connection.StopUnitContext, l.Unit)
+	return runUnitJob(ctx, l.Connection, systemdStopUnitJob, l.Unit)
 }
 
 // Pause stops the service temporarily. Scheduling failure attempts to restore it,
@@ -114,7 +89,7 @@ func (l Lifecycle) Pause(ctx context.Context, after time.Duration) error {
 		defer cancel()
 		// Cancel any partially submitted timer, but still try to start if that fails.
 		cancelErr := l.CancelResume(recovery)
-		startErr := runUnitJob(recovery, l.Connection.StartUnitContext, l.Unit)
+		startErr := runUnitJob(recovery, l.Connection, systemdStartUnitJob, l.Unit)
 		if recoveryErr := errors.Join(cancelErr, startErr); recoveryErr != nil {
 			return errors.Join(fmt.Errorf("schedule resume: %w", err), fmt.Errorf("recovery incomplete; check status and run 'udm-iptv start': %w", recoveryErr))
 		}
@@ -128,7 +103,7 @@ func (l Lifecycle) scheduleResume(ctx context.Context, after time.Duration) erro
 	if _, err := l.Connection.StartTransientUnitContext(ctx, l.timer(), "replace", resumeTimerProperties(after), result); err != nil {
 		return fmt.Errorf("schedule %s in %s: %w", l.Unit, after, err)
 	}
-	return waitUnitJob(ctx, result, l.timer())
+	return waitUnitJob(ctx, systemdStartUnitJob, result, l.timer())
 }
 
 type monotonicTimer struct {

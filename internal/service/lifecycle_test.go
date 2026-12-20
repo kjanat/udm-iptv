@@ -22,6 +22,14 @@ type lifecycleBus struct {
 	calls                   []string
 	failSchedule, failStart bool
 	cancel                  context.CancelFunc
+	serviceJobStatus        string
+}
+
+func (b *lifecycleBus) jobStatusFor(unit string) string {
+	if b.serviceJobStatus != "" && !strings.HasSuffix(unit, ".timer") {
+		return b.serviceJobStatus
+	}
+	return statusDone
 }
 
 func (b *lifecycleBus) StartUnitContext(ctx context.Context, unit, _ string, result chan<- string) (int, error) {
@@ -36,7 +44,7 @@ func (b *lifecycleBus) StartUnitContext(ctx context.Context, unit, _ string, res
 		b.starts++
 	}
 	b.active = true
-	result <- statusDone
+	result <- b.jobStatusFor(unit)
 	return 1, nil
 }
 
@@ -47,7 +55,7 @@ func (b *lifecycleBus) StopUnitContext(_ context.Context, unit, _ string, result
 	} else {
 		b.active = false
 	}
-	result <- statusDone
+	result <- b.jobStatusFor(unit)
 	return 1, nil
 }
 
@@ -55,7 +63,7 @@ func (b *lifecycleBus) RestartUnitContext(_ context.Context, unit, _ string, res
 	b.calls = append(b.calls, "restart "+unit)
 	b.active = true
 	b.starts++
-	result <- statusDone
+	result <- b.jobStatusFor(unit)
 	return 1, nil
 }
 
@@ -142,6 +150,25 @@ func TestPauseFailureRestoresServiceAfterCancellation(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), want) || bus.active == failStart || bus.timer {
 				t.Fatalf("error=%v state=%+v", err, bus)
+			}
+		})
+	}
+}
+
+func TestFailedUnitJobErrorNamesTheJobType(t *testing.T) {
+	t.Parallel()
+	for _, jobType := range []string{"start", "stop", "restart"} {
+		t.Run(jobType, func(t *testing.T) {
+			t.Parallel()
+			bus := &lifecycleBus{serviceJobStatus: "failed"}
+			lifecycle := Lifecycle{Connection: bus, Unit: Unit}
+			run := map[string]func(context.Context) error{"start": lifecycle.Start, "restart": lifecycle.Restart, "stop": lifecycle.Stop}[jobType]
+			err := run(t.Context())
+			if !errors.Is(err, errJobNotDone) {
+				t.Fatalf("error = %v; want errJobNotDone", err)
+			}
+			if want := jobType + " finished with status failed for udm-iptv.service"; err.Error() != want {
+				t.Fatalf("error = %q; want %q", err, want)
 			}
 		})
 	}
