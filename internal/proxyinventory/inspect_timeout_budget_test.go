@@ -68,11 +68,10 @@ func installFakeProxyCommandsOnPath(t *testing.T) fakeProxyCommands {
 		writeExecutableFakeScript(t, scriptPath, script)
 		commands.scriptByDiscoveredProxyPath[discoveredPath] = scriptPath
 	}
-	writeExecutableFakeScript(t, filepath.Join(pathDirectory, "dpkg-query"), "case \"$*\" in\n"+
-		"'-S "+commands.discoveredImproxyPath+"') printf 'improxy: %s\\n' \"$2\" ;;\n"+
-		"'-W -f=${Version} improxy') printf '%s' '"+fakeImproxyPackageVersion+"' ;;\n"+
-		"*) printf 'dpkg-query: no path found matching pattern %s\\n' \"$*\" >&2\n   exit 1 ;;\n"+
-		"esac\n")
+	writeExecutableFakeScript(t, filepath.Join(pathDirectory, "dpkg-query"),
+		"if [ \"$*\" = '-S "+commands.discoveredImproxyPath+"' ]\nthen\n\tprintf 'improxy: %s\\n' \"$2\"\n"+
+			"elif [ \"$*\" = '-W -f=${Version} improxy' ]\nthen\n\tprintf '%s' '"+fakeImproxyPackageVersion+"'\n"+
+			"else\n\tprintf 'dpkg-query: no path found matching pattern %s\\n' \"$*\" >&2\n\texit 1\nfi\n")
 	t.Setenv("PATH", pathDirectory)
 	return commands
 }
