@@ -236,7 +236,7 @@ func TestEnsureVLANReplacesItsUnmarkedVLANAfterAProcessDeathBeforeTheAlias(t *te
 	t.Parallel()
 	tests := map[string]struct {
 		dieDuringTheCreation func(table *simulatedKernelVLANLinkTable) vlanLinkOperations
-		wantRecordedIndex    bool
+		wantWrittenIndex     bool
 	}{
 		"death after the kernel created the VLAN and before its index was written": {
 			dieDuringTheCreation: func(table *simulatedKernelVLANLinkTable) vlanLinkOperations {
@@ -259,7 +259,7 @@ func TestEnsureVLANReplacesItsUnmarkedVLANAfterAProcessDeathBeforeTheAlias(t *te
 
 				return ops
 			},
-			wantRecordedIndex: true,
+			wantWrittenIndex: true,
 		},
 	}
 	for name, test := range tests {
@@ -273,8 +273,8 @@ func TestEnsureVLANReplacesItsUnmarkedVLANAfterAProcessDeathBeforeTheAlias(t *te
 				t.Fatalf("the process death left %+v, want one unmarked VLAN", table.linksByIndex)
 			}
 			intent := readVLANCreationIntent(t, vlanCreationIntentPath)
-			if recorded := intent.LinkIndex == leftoverIndex; recorded != test.wantRecordedIndex {
-				t.Fatalf("the VLAN creation intent %+v records the index of VLAN %d: %t, want %t", intent, leftoverIndex, recorded, test.wantRecordedIndex)
+			if written := intent.LinkIndex == leftoverIndex; written != test.wantWrittenIndex {
+				t.Fatalf("the VLAN creation intent %+v holds the index %d of the leftover VLAN: %t, want %t", intent, leftoverIndex, written, test.wantWrittenIndex)
 			}
 
 			created, err := ensureVLANWithOperations(taggedUplinkConfiguration(), simulatedParent(), vlanCreationIntentPath, table.operations())
@@ -465,7 +465,7 @@ func TestEnsureVLANDeletesTheVLANWhenTheCreationIntentRemovalFails(t *testing.T)
 	}
 }
 
-func TestEnsureVLANKeepsTheCreationIntentWhenItCannotDeleteAFailedVLAN(t *testing.T) {
+func TestEnsureVLANLeavesTheCreationIntentWhenTheFailedVLANDeleteFails(t *testing.T) {
 	t.Parallel()
 	table := newSimulatedKernelVLANLinkTable()
 	table.failDeletes = true
@@ -488,7 +488,7 @@ func TestEnsureVLANKeepsTheCreationIntentWhenItCannotDeleteAFailedVLAN(t *testin
 	table.failDeletes = false
 	replacement, err := ensureVLANWithOperations(taggedUplinkConfiguration(), simulatedParent(), vlanCreationIntentPath, table.operations())
 	if err != nil {
-		t.Fatalf("the next start refused the VLAN its intent names: %v", err)
+		t.Fatalf("the next start refused the leftover VLAN of the failed start: %v", err)
 	}
 	if !owned(replacement) || len(table.linksByIndex) != 1 {
 		t.Fatalf("the next start left %+v", table.linksByIndex)
