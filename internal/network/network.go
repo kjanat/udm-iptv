@@ -163,7 +163,7 @@ func removeManagedVLAN(value config.Config, persisted persistedVLANCreationInten
 	if !ok {
 		return fmt.Errorf("%w: %s", errInterfaceNotVLAN, name)
 	}
-	if !managedVLAN(vlan) && !persisted.describesVLAN(vlan) {
+	if !owned(vlan) && !persisted.describesVLAN(vlan) {
 		parent := fmt.Sprintf("link index %d", vlan.Attrs().ParentIndex)
 		if link, err := ops.findLinkByIndex(vlan.Attrs().ParentIndex); err == nil {
 			parent = link.Attrs().Name
@@ -175,12 +175,6 @@ func removeManagedVLAN(value config.Config, persisted persistedVLANCreationInten
 	}
 
 	return nil
-}
-
-// managedVLAN requires explicit ownership. Matching a configured parent and ID
-// also matches interfaces created by firmware or another administrator.
-func managedVLAN(vlan *netlink.Vlan) bool {
-	return owned(vlan)
 }
 
 // owned reports whether this program created link. Addresses on a borrowed

@@ -828,7 +828,7 @@ func applyLease(lease Lease, ops leaseOperations) error {
 	return applyLeaseChange(&lease, Lease{}, LeaseRouting{Policy: config.RoutesAllowDefault}, ops)
 }
 
-func TestManagedVLANRequiresOwnershipAlias(t *testing.T) {
+func TestOwnedVLANRequiresOwnershipAlias(t *testing.T) {
 	t.Parallel()
 	marked := &netlink.Vlan{Alias: linkAlias, ParentIndex: 3, VlanId: 6}
 	same := &netlink.Vlan{ParentIndex: 2, VlanId: 4}
@@ -843,8 +843,8 @@ func TestManagedVLANRequiresOwnershipAlias(t *testing.T) {
 		"internet VLAN with our name":   {foreign, false},
 		"configured ID on another port": {otherParent, false},
 	} {
-		if got := managedVLAN(test.vlan); got != test.want {
-			t.Errorf("%s: managedVLAN = %t, want %t", name, got, test.want)
+		if got := owned(test.vlan); got != test.want {
+			t.Errorf("%s: owned = %t, want %t", name, got, test.want)
 		}
 	}
 }
