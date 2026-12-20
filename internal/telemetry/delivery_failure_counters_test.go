@@ -66,7 +66,7 @@ func TestTransportErrorsWithDistinctMessagesShareOneDeliveryFailureCounter(t *te
 	r := &Reporter{}
 	sendFailingTelemetryRequests(t, r, 50)
 	if len(r.deliveryFailureCountsBySignalAndCategory) != 1 {
-		t.Fatalf("50 distinct transport messages created %d counters: %v", len(r.deliveryFailureCountsBySignalAndCategory), r.deliveryFailureCountsBySignalAndCategory)
+		t.Fatalf("50 transport messages with different addresses created %d counters: %v", len(r.deliveryFailureCountsBySignalAndCategory), r.deliveryFailureCountsBySignalAndCategory)
 	}
 }
 
@@ -130,7 +130,7 @@ func TestDeliveryFailureCountersStopGrowingAtTheirLimit(t *testing.T) {
 	r.countDeliveryFailure("signal-0", deliveryFailureRequestFailed)
 	counts := r.deliveryFailureCountsBySignalAndCategory
 	if len(counts) != maximumDistinctDeliveryFailureCounters {
-		t.Fatalf("%d distinct signals created %d counters, want %d", signals, len(counts), maximumDistinctDeliveryFailureCounters)
+		t.Fatalf("%d different signals created %d counters, want %d", signals, len(counts), maximumDistinctDeliveryFailureCounters)
 	}
 	if got := counts[deliveryFailureCounterKey{signal: "signal-0", category: deliveryFailureRequestFailed}]; got != 2 {
 		t.Fatalf("counter created before the limit = %d, want 2", got)
@@ -218,7 +218,7 @@ func TestDeliveryFailureClassificationByErrorIdentity(t *testing.T) {
 		{"report not flushed", errResearchNotFlushed, deliveryFailureFlushTimeout},
 		{"state locked", fmt.Errorf("lock telemetry state: %w", unix.EWOULDBLOCK), deliveryFailureStateLocked},
 		{"budget clock", errRateClock, deliveryFailureMalformedData},
-		{"budget record", errRateRecord, deliveryFailureMalformedData},
+		{"negative budget counters", errRateRecord, deliveryFailureMalformedData},
 		{"state too large", errStateTooLarge, deliveryFailureMalformedData},
 		{"invalid identity", errInvalidIdentity, deliveryFailureMalformedData},
 		{"empty state", io.EOF, deliveryFailureMalformedData},
