@@ -242,7 +242,7 @@ func TestCaptureViewerFollowsTextCapture(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.txt")
 	model := NewCaptureModel(path, time.Time{}, 0)
 	for _, piece := range []string{
-		"udm-iptv diagnostics\nCapture started; expected completion 2026-09-18T20:15:00Z\n",
+		"udm-iptv diagnostics\nCapture started with expected completion 2026-09-18T20:15:00Z\n",
 		"\n=== Initial snapshot ===\nservice active",
 		"/running\n",
 		"\nCapture completed: Capture finished.",
@@ -253,8 +253,8 @@ func TestCaptureViewerFollowsTextCapture(t *testing.T) {
 		requireSameRenderedCapture(t, "text "+piece, incremental, path)
 	}
 	final := tickCaptureModel(t, model)
-	if !final.done || final.structured || !strings.HasSuffix(final.viewport.GetContent(), "Capture completed: Capture finished.") {
-		t.Fatalf("done=%t structured=%t content:\n%s", final.done, final.structured, final.viewport.GetContent())
+	if !final.done || final.structured || final.completion.IsZero() || !strings.HasSuffix(final.viewport.GetContent(), "Capture completed: Capture finished.") {
+		t.Fatalf("done=%t structured=%t completion=%s content:\n%s", final.done, final.structured, final.completion, final.viewport.GetContent())
 	}
 }
 
