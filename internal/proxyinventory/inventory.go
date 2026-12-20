@@ -78,7 +78,7 @@ func inspect(stateDir, program string, lookup func(string) (string, error), offl
 	item.Reason = "not found in PATH or the offline runtime"
 	if !errors.Is(systemErr, exec.ErrNotFound) || !errors.Is(offlineErr, os.ErrNotExist) {
 		item.Source = unknownStatus
-		item.Reason = fmt.Sprintf("system: %v; offline: %v", systemErr, offlineErr)
+		item.Reason = fmt.Sprintf("system: %v, offline: %v", systemErr, offlineErr)
 	}
 	return item
 }
