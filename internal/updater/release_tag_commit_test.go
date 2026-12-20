@@ -263,10 +263,9 @@ func TestRecordedGitHubReleaseTagCommitAgreesWithTheCommittedAttestation(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	trustedRoot := parseCommittedSigstoreTrustedRoot(t, embeddedSigstorePublicGoodTrustedRootDocument)
-	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationBundleFixture(t))
 	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, commit)
-	if err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t)); err != nil {
+	expectation := expectationForTheCommittedAttestation(t, candidate, committedAttestedArtifactDigest(t))
+	if err := verifyGitHubReleaseAttestationBundle(parseCommittedAttestationBundleForVerification(t), parseEmbeddedTrustedRootForVerification(t), expectation); err != nil {
 		t.Fatalf("the %s attestation must verify for the commit Git resolved: %v", committedAttestationReleaseTag, err)
 	}
 }

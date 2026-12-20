@@ -93,7 +93,7 @@ type githubReleaseAttestationExpectation struct {
 func expectedGitHubReleaseAttestation(candidate upgradeCandidate, digest string) (githubReleaseAttestationExpectation, error) {
 	tag := candidate.release.GetTagName()
 	if candidate.releaseTagCommit == "" {
-		return githubReleaseAttestationExpectation{}, fmt.Errorf("%w %s", errReleaseTagCommitUnresolved, tag)
+		return githubReleaseAttestationExpectation{}, errors.Join(fmt.Errorf("%w %s", errReleaseTagCommitUnresolved, tag), candidate.releaseTagCommitLookupFailure)
 	}
 	assetDigest, err := hex.DecodeString(digest)
 	if err != nil {

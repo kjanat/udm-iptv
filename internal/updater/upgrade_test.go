@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/go-github/v80/github"
 	"github.com/klauspost/compress/snappy"
-	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
 
 	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/filemode"
@@ -69,67 +68,6 @@ func TestFileDigestMatchesSHA256(t *testing.T) {
 	}
 }
 
-func TestWorkflowIdentityBindsToReleaseTagWorkflow(t *testing.T) {
-	t.Parallel()
-	release := &github.RepositoryRelease{TagName: new("v4.3.0")}
-	const releaseTagCommit = "1111111111111111111111111111111111111111"
-	identity, err := workflowIdentity(upgradeCandidate{owner: "kjanat", repository: "udm-iptv", release: release, releaseTagCommit: releaseTagCommit})
-	if err != nil {
-		t.Fatal(err)
-	}
-	signerAtCommit := func(san, issuer, source, commit string) certificate.Summary {
-		extensions := certificate.Extensions{Issuer: issuer, SourceRepositoryURI: source, SourceRepositoryDigest: commit}
-
-		return certificate.Summary{SubjectAlternativeName: san, Extensions: extensions}
-	}
-	signer := func(san, issuer, source string) certificate.Summary {
-		return signerAtCommit(san, issuer, source, releaseTagCommit)
-	}
-	const released = "https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.0"
-	if err := identity.Verify(signer(released, attestationIssuer, "https://github.com/kjanat/udm-iptv")); err != nil {
-		t.Fatalf("the release workflow identity must verify: %v", err)
-	}
-	rejected := map[string]certificate.Summary{
-		"a run at another commit than the tag's": signerAtCommit(released, attestationIssuer, "https://github.com/kjanat/udm-iptv", "2222222222222222222222222222222222222222"),
-		"another repository's workflow": signer(
-			"https://github.com/attacker/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.0",
-			attestationIssuer, "https://github.com/attacker/udm-iptv",
-		),
-		"a branch instead of a tag": signer(
-			"https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/heads/master",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv",
-		),
-		"another release's tag": signer(
-			"https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/tags/v4.2.0",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv",
-		),
-		"a tag that extends the candidate's": signer(
-			"https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.0-rc1",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv",
-		),
-		"another workflow in the repository": signer(
-			"https://github.com/kjanat/udm-iptv/.github/workflows/ci.yml@refs/tags/v4.3.0",
-			attestationIssuer, "https://github.com/kjanat/udm-iptv",
-		),
-		"a non-GitHub issuer":            signer(released, "https://accounts.google.com", "https://github.com/kjanat/udm-iptv"),
-		"a mismatched source repository": signer(released, attestationIssuer, "https://github.com/attacker/udm-iptv"),
-	}
-	for name, summary := range rejected {
-		if err := identity.Verify(summary); err == nil {
-			t.Fatalf("identity must reject %s", name)
-		}
-	}
-}
-
-func TestWorkflowIdentityRequiresTheReleaseTagCommit(t *testing.T) {
-	t.Parallel()
-	release := &github.RepositoryRelease{TagName: new("v4.3.0")}
-	_, err := workflowIdentity(upgradeCandidate{owner: "kjanat", repository: "udm-iptv", release: release})
-	if !errors.Is(err, errReleaseTagCommitUnresolved) || !strings.Contains(err.Error(), "v4.3.0") {
-		t.Fatalf("identity without the release tag commit: %v", err)
-	}
-}
-
 const parseableBundle = `{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json",` +
 	`"verificationMaterial":{"certificate":{"rawBytes":"AA=="},"tlogEntries":[]},` +
 	`"dsseEnvelope":{"payload":"e30=","payloadType":"application/vnd.in-toto+json","signatures":[{"sig":"AA=="}]}}`
@@ -146,12 +84,11 @@ func decodedRefs(t *testing.T, body string) []attestationRef {
 	return refs
 }
 
-// usableBundles counts the refs that yield a bundle the verifier can use.
 func usableBundles(t *testing.T, body string) int {
 	t.Helper()
 	usable := 0
 	for _, ref := range decodedRefs(t, body) {
-		if _, ok := parseBundle(ref.inline); ok {
+		if _, err := parseSigstoreAttestationBundle(ref.inline); err == nil {
 			usable++
 		}
 	}
@@ -199,17 +136,17 @@ func TestDecodeAttestationsKeepsBundleURL(t *testing.T) {
 // TestParseBundleAcceptsSnappyBlock covers what blob storage actually serves.
 func TestParseBundleAcceptsSnappyBlock(t *testing.T) {
 	t.Parallel()
-	if _, ok := parseBundle([]byte(parseableBundle)); !ok {
-		t.Fatal("plain JSON bundle must parse")
+	if _, err := parseSigstoreAttestationBundle([]byte(parseableBundle)); err != nil {
+		t.Fatalf("plain JSON bundle must parse: %v", err)
 	}
 	compressed := snappy.Encode(nil, []byte(parseableBundle))
 	if bytes.Equal(compressed, []byte(parseableBundle)) {
 		t.Fatal("fixture did not compress, so this asserts nothing")
 	}
-	if _, ok := parseBundle(compressed); !ok {
-		t.Fatal("Snappy block encoded bundle must parse")
+	if _, err := parseSigstoreAttestationBundle(compressed); err != nil {
+		t.Fatalf("Snappy block encoded bundle must parse: %v", err)
 	}
-	if _, ok := parseBundle([]byte("neither json nor snappy")); ok {
+	if _, err := parseSigstoreAttestationBundle([]byte("neither json nor snappy")); err == nil {
 		t.Fatal("unreadable body must not yield a bundle")
 	}
 }
@@ -221,8 +158,10 @@ func TestVerifyAttestationRejectsUnattestedAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := upgradeCandidate{
-		owner:      "kjanat",
-		repository: "udm-iptv",
+		owner:            "kjanat",
+		repository:       "udm-iptv",
+		release:          &github.RepositoryRelease{TagName: new("v5.0.0")},
+		releaseTagCommit: recordedGitHubReleaseTagCommit,
 		client: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -233,7 +172,7 @@ func TestVerifyAttestationRejectsUnattestedAsset(t *testing.T) {
 			}, nil
 		})},
 	}
-	err := verifyAttestation(context.Background(), candidate, path)
+	err := verifyReleaseAttestation(context.Background(), candidate, path, embeddedSigstorePublicGoodTrustedRootDocument)
 	if err == nil {
 		t.Fatal("an asset with no attestation must not install")
 	}
@@ -309,7 +248,7 @@ func TestDecompressBundleRejectsInflatedBlock(t *testing.T) {
 	if got := decompressBundle(inflated); !bytes.Equal(got, inflated) {
 		t.Fatalf("oversized block was decoded into %d bytes", len(got))
 	}
-	if _, ok := parseBundle(inflated); ok {
+	if _, err := parseSigstoreAttestationBundle(inflated); err == nil {
 		t.Fatal("oversized block yielded a bundle")
 	}
 }

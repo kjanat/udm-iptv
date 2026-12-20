@@ -378,6 +378,11 @@ func TestExpectedGitHubReleaseAttestationNeedsTheReleaseTagCommit(t *testing.T) 
 	if !errors.Is(err, errReleaseTagCommitUnresolved) || !strings.Contains(err.Error(), committedAttestationReleaseTag) {
 		t.Fatalf("expectation without the release tag commit: %v", err)
 	}
+	candidate.releaseTagCommitLookupFailure = errReleaseTagLookupFailed
+	_, err = expectedGitHubReleaseAttestation(candidate, committedAttestedArtifactDigest(t))
+	if !errors.Is(err, errReleaseTagCommitUnresolved) || !errors.Is(err, errReleaseTagLookupFailed) {
+		t.Fatalf("expectation without the release tag commit: %v", err)
+	}
 	if _, err := expectedGitHubReleaseAttestation(committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit), "zz"); err == nil {
 		t.Fatal("a digest that is no hex must fail")
 	}

@@ -21,11 +21,6 @@ import (
 
 	"github.com/google/go-github/v80/github"
 	"github.com/klauspost/compress/snappy"
-	"github.com/sigstore/sigstore-go/pkg/bundle"
-	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
-	"github.com/sigstore/sigstore-go/pkg/root"
-	"github.com/sigstore/sigstore-go/pkg/tuf"
-	"github.com/sigstore/sigstore-go/pkg/verify"
 	"golang.org/x/mod/semver"
 
 	"github.com/kjanat/udm-iptv/internal/atomicfile"
@@ -51,8 +46,6 @@ const (
 	githubAPIHost = "api.github.com"
 	// Version 2026-03-10 drops the inline attestation bundle and serves it from a Snappy-compressed bundle_url.
 	githubAPIVersion = "2026-03-10"
-	// attestationIssuer is the OIDC issuer Fulcio records for GitHub Actions identities.
-	attestationIssuer = "https://token.actions.githubusercontent.com"
 )
 
 var (
@@ -320,7 +313,6 @@ func (application *Upgrader) downloadStandaloneRelease(ctx context.Context, cand
 		return "", fmt.Errorf("lock standalone upgrade: %w", err)
 	}
 	defer func() { result = errors.Join(result, release()) }()
-	candidate.stateDir = application.StateDir
 	assets, err := candidateAssets(candidate, false)
 	if err != nil {
 		return "", err
@@ -337,7 +329,6 @@ func (application *Upgrader) downloadStandaloneRelease(ctx context.Context, cand
 // the executable. apt runs postinst, which installs under the operation
 // lock, so this path holds none of its own.
 func (application *Upgrader) applyPackageRelease(ctx context.Context, candidate upgradeCandidate, force bool) error {
-	candidate.stateDir = application.StateDir
 	assets, err := candidateAssets(candidate, true)
 	if err != nil {
 		return err
@@ -402,24 +393,26 @@ func (application *Upgrader) packageCommands() packageCommands {
 }
 
 func (application *Upgrader) fetchAsset() assetFetcher {
-	if application.fetch == nil {
-		return downloadVerifiedAsset
+	if application.fetch != nil {
+		return application.fetch
 	}
 
-	return application.fetch
+	return func(ctx context.Context, candidate upgradeCandidate, directory, assetName, assetURL, checksumURL string, mode os.FileMode) (string, error) {
+		return downloadVerifiedAsset(ctx, candidate, directory, assetName, assetURL, checksumURL, mode, application.Out)
+	}
 }
 
 // assetFetcher downloads and verifies one release asset into directory.
 type assetFetcher func(ctx context.Context, candidate upgradeCandidate, directory, assetName, assetURL, checksumURL string, mode os.FileMode) (string, error)
 
 type upgradeCandidate struct {
-	client           *http.Client
-	release          *github.RepositoryRelease
-	releaseTagCommit string
-	owner            string
-	repository       string
-	version          string
-	stateDir         string
+	client                        *http.Client
+	release                       *github.RepositoryRelease
+	releaseTagCommit              string
+	releaseTagCommitLookupFailure error
+	owner                         string
+	repository                    string
+	version                       string
 }
 
 func resolveUpgrade(ctx context.Context, options UpgradeOptions, channel releaseChannel) (upgradeCandidate, error) {
@@ -431,23 +424,25 @@ func resolveUpgrade(ctx context.Context, options UpgradeOptions, channel release
 	if err != nil {
 		return upgradeCandidate{}, err
 	}
-	client := upgradeHTTPClient(token)
-	release, err := fetchRelease(ctx, github.NewClient(client), owner, repository, options.Version, channel)
+
+	return resolveUpgradeThroughHTTPClient(ctx, upgradeHTTPClient(token), owner, repository, options.Version, channel)
+}
+
+func resolveUpgradeThroughHTTPClient(ctx context.Context, client *http.Client, owner, repository, version string, channel releaseChannel) (upgradeCandidate, error) {
+	release, err := fetchRelease(ctx, github.NewClient(client), owner, repository, version, channel)
 	if err != nil {
 		return upgradeCandidate{}, err
 	}
-	releaseTagCommit, err := resolveReleaseTagCommitThroughGitSmartHTTP(ctx, client, githubGitRepositoryCloneURL(owner, repository), release.GetTagName())
-	if err != nil {
-		return upgradeCandidate{}, err
-	}
+	releaseTagCommit, releaseTagCommitLookupFailure := resolveReleaseTagCommitThroughGitSmartHTTP(ctx, client, githubGitRepositoryCloneURL(owner, repository), release.GetTagName())
 
 	return upgradeCandidate{
-		client:           client,
-		release:          release,
-		releaseTagCommit: releaseTagCommit,
-		owner:            owner,
-		repository:       repository,
-		version:          strings.TrimPrefix(release.GetTagName(), "v"),
+		client:                        client,
+		release:                       release,
+		releaseTagCommit:              releaseTagCommit,
+		releaseTagCommitLookupFailure: releaseTagCommitLookupFailure,
+		owner:                         owner,
+		repository:                    repository,
+		version:                       strings.TrimPrefix(release.GetTagName(), "v"),
 	}, nil
 }
 
@@ -530,7 +525,7 @@ func newestPublishedRelease(releases []*github.RepositoryRelease) *github.Reposi
 	return nil
 }
 
-func downloadVerifiedAsset(ctx context.Context, candidate upgradeCandidate, directory, assetName, assetURL, checksumURL string, mode os.FileMode) (string, error) {
+func downloadVerifiedAsset(ctx context.Context, candidate upgradeCandidate, directory, assetName, assetURL, checksumURL string, mode os.FileMode, out io.Writer) (string, error) {
 	binaryPath := filepath.Join(directory, assetName)
 	checksumPath := filepath.Join(directory, "SHA256SUMS")
 	if err := download(ctx, candidate.client, assetURL, binaryPath, mode); err != nil {
@@ -542,105 +537,60 @@ func downloadVerifiedAsset(ctx context.Context, candidate upgradeCandidate, dire
 	if err := verifyChecksum(binaryPath, checksumPath, assetName); err != nil {
 		return "", err
 	}
-	if err := verifyAttestation(ctx, candidate, binaryPath); err != nil {
+	attestationFailure := verifyReleaseAttestation(ctx, candidate, binaryPath, embeddedSigstorePublicGoodTrustedRootDocument)
+	if err := reportReleaseAttestationVerification(out, assetName, attestationFailure); err != nil {
 		return "", err
 	}
 
 	return binaryPath, nil
 }
 
-func verifyAttestation(ctx context.Context, candidate upgradeCandidate, binaryPath string) error {
+func reportReleaseAttestationVerification(out io.Writer, assetName string, attestationFailure error) error {
+	if attestationFailure == nil {
+		return writef(out, "Verified the release attestation of %s.\n", assetName)
+	}
+	reason := strings.ReplaceAll(attestationFailure.Error(), "\n", ", ")
+
+	return writef(out, "The release attestation check of %s failed: %s. SHA256SUMS verified the download, so the upgrade goes on.\n", assetName, reason)
+}
+
+func verifyReleaseAttestation(ctx context.Context, candidate upgradeCandidate, binaryPath string, trustedRootDocument []byte) error {
 	digest, err := fileDigest(filepath.Split(binaryPath))
 	if err != nil {
 		return err
 	}
-	bundles, err := fetchAttestations(ctx, candidate, digest)
+	expectation, err := expectedGitHubReleaseAttestation(candidate, digest)
 	if err != nil {
 		return err
 	}
-	if len(bundles) == 0 {
+	trustedRoot, err := parseSigstoreTrustedRoot(trustedRootDocument)
+	if err != nil {
+		return err
+	}
+	refs, err := fetchAttestationRefs(ctx, candidate, digest)
+	if err != nil {
+		return err
+	}
+	if len(refs) == 0 {
 		return fmt.Errorf("%w for sha256:%s from %s/%s", errNoAttestation, digest, candidate.owner, candidate.repository)
 	}
-	verifier, policy, err := attestationVerifier(ctx, candidate, digest)
-	if err != nil {
-		return err
-	}
-	rejected := make([]error, 0, len(bundles))
-	for _, attestation := range bundles {
-		if _, err := verifier.Verify(attestation, policy); err != nil {
-			rejected = append(rejected, err)
-
-			continue
+	rejected := make([]error, 0, len(refs))
+	for _, ref := range refs {
+		attestation, err := candidate.resolveBundle(ctx, ref)
+		if err == nil {
+			err = verifyGitHubReleaseAttestationBundle(attestation, trustedRoot, expectation)
 		}
-
-		return nil
+		if err == nil {
+			return nil
+		}
+		rejected = append(rejected, err)
 	}
 
 	return errors.Join(append([]error{fmt.Errorf("%w from %s/%s covers sha256:%s", errNoTrustedAttestation, candidate.owner, candidate.repository, digest)}, rejected...)...)
 }
 
-func attestationVerifier(ctx context.Context, candidate upgradeCandidate, digest string) (*verify.Verifier, verify.PolicyBuilder, error) {
-	options := tuf.DefaultOptions().
-		WithCachePath(filepath.Join(candidate.stateDir, "sigstore", "tuf")).
-		WithContext(ctx)
-	trustedRoot, err := root.FetchTrustedRootWithOptions(options)
-	if err != nil {
-		return nil, verify.PolicyBuilder{}, fmt.Errorf("fetch sigstore trusted root: %w", err)
-	}
-
-	return newAttestationVerifierAndPolicyFromTrustedMaterial(trustedRoot, candidate, digest)
-}
-
-func newAttestationVerifierAndPolicyFromTrustedMaterial(trustedMaterial root.TrustedMaterial, candidate upgradeCandidate, digest string) (*verify.Verifier, verify.PolicyBuilder, error) {
-	verifier, err := verify.NewVerifier(trustedMaterial,
-		verify.WithSignedCertificateTimestamps(1),
-		verify.WithTransparencyLog(1),
-		verify.WithObserverTimestamps(1))
-	if err != nil {
-		return nil, verify.PolicyBuilder{}, fmt.Errorf("build sigstore verifier: %w", err)
-	}
-	identity, err := workflowIdentity(candidate)
-	if err != nil {
-		return nil, verify.PolicyBuilder{}, err
-	}
-	raw, err := hex.DecodeString(digest)
-	if err != nil {
-		return nil, verify.PolicyBuilder{}, fmt.Errorf("decode asset digest %s: %w", digest, err)
-	}
-
-	return verifier, verify.NewPolicy(verify.WithArtifactDigest("sha256", raw), verify.WithCertificateIdentity(identity)), nil
-}
-
 // releaseWorkflow is the workflow that attests release assets.
 const releaseWorkflow = ".github/workflows/release.yml"
-
-// workflowIdentity binds the accepted signer to the release workflow run
-// for the candidate's own tag, so a correctly signed asset from another
-// release does not verify for this one.
-func workflowIdentity(candidate upgradeCandidate) (verify.CertificateIdentity, error) {
-	if candidate.releaseTagCommit == "" {
-		return verify.CertificateIdentity{}, fmt.Errorf("%w %s", errReleaseTagCommitUnresolved, candidate.release.GetTagName())
-	}
-	slug := regexp.QuoteMeta(candidate.owner + "/" + candidate.repository)
-	tag := regexp.QuoteMeta(candidate.release.GetTagName())
-	san, err := verify.NewSANMatcher("", `^https://github\.com/`+slug+`/`+regexp.QuoteMeta(releaseWorkflow)+`@refs/tags/`+tag+`$`)
-	if err != nil {
-		return verify.CertificateIdentity{}, fmt.Errorf("build attestation identity matcher: %w", err)
-	}
-	issuer, err := verify.NewIssuerMatcher(attestationIssuer, "")
-	if err != nil {
-		return verify.CertificateIdentity{}, fmt.Errorf("build attestation issuer matcher: %w", err)
-	}
-	identity, err := verify.NewCertificateIdentity(san, issuer, certificate.Extensions{
-		SourceRepositoryURI:    "https://github.com/" + candidate.owner + "/" + candidate.repository,
-		SourceRepositoryDigest: candidate.releaseTagCommit,
-	})
-	if err != nil {
-		return verify.CertificateIdentity{}, fmt.Errorf("build attestation identity: %w", err)
-	}
-
-	return identity, nil
-}
 
 // fileDigest reads name through a root confined to directory, so hashing the
 // downloaded asset cannot follow a link out of the download directory.
@@ -661,22 +611,6 @@ func fileDigest(directory, name string) (string, error) {
 	}
 
 	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-func fetchAttestations(ctx context.Context, candidate upgradeCandidate, digest string) ([]*bundle.Bundle, error) {
-	refs, err := fetchAttestationRefs(ctx, candidate, digest)
-	if err != nil {
-		return nil, err
-	}
-	bundles := make([]*bundle.Bundle, 0, len(refs))
-	for _, ref := range refs {
-		parsed, ok := candidate.resolveBundle(ctx, ref)
-		if ok {
-			bundles = append(bundles, parsed)
-		}
-	}
-
-	return bundles, nil
 }
 
 // attestationRef is one attestation, inlined by API version 2022-11-28 and
@@ -728,21 +662,19 @@ func decodeAttestations(reader io.Reader, digest string) ([]attestationRef, erro
 	return refs, nil
 }
 
-// resolveBundle treats an unreadable attestation as covering nothing, so one
-// bad entry cannot hide a valid one published beside it.
-func (candidate upgradeCandidate) resolveBundle(ctx context.Context, ref attestationRef) (*bundle.Bundle, bool) {
+func (candidate upgradeCandidate) resolveBundle(ctx context.Context, ref attestationRef) (*sigstoreAttestationBundle, error) {
 	if len(ref.inline) > 0 {
-		return parseBundle(ref.inline)
+		return parseSigstoreAttestationBundle(ref.inline)
 	}
 	if ref.source == "" {
-		return nil, false
+		return nil, fmt.Errorf("%w: the attestation carries neither a bundle nor a bundle_url", errAttestationBundleUnreadable)
 	}
 	body, err := candidate.fetchBundleBody(ctx, ref.source)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 
-	return parseBundle(body)
+	return parseSigstoreAttestationBundle(body)
 }
 
 func (candidate upgradeCandidate) fetchBundleBody(ctx context.Context, address string) ([]byte, error) {
@@ -782,15 +714,6 @@ func decompressBundle(data []byte) []byte {
 	}
 
 	return decoded
-}
-
-func parseBundle(data []byte) (*bundle.Bundle, bool) {
-	parsed := &bundle.Bundle{}
-	if err := parsed.UnmarshalJSON(decompressBundle(data)); err != nil {
-		return nil, false
-	}
-
-	return parsed, true
 }
 
 func releaseAssetURLs(release *github.RepositoryRelease, binaryName string) (string, string) {

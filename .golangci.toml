@@ -81,7 +81,6 @@ allow     = [
   "github.com/moby/",
   "github.com/opencontainers/",
   "github.com/santhosh-tekuri/",
-  "github.com/sigstore/",
   "github.com/spf13/",
   "github.com/vishvananda/",
   "golang.org/x/",
