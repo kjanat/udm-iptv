@@ -50,7 +50,7 @@ func Target(value config.Config) string {
 }
 
 // EnsureLink brings up the WAN interface, creating the VLAN sub-interface when tagged.
-func EnsureLink(value config.Config) (netlink.Link, error) {
+func EnsureLink(value config.Config, vlanCreationIntentPath string) (netlink.Link, error) {
 	parent, err := netlink.LinkByName(value.WAN.Interface)
 	if err != nil {
 		return nil, fmt.Errorf("find WAN interface %s: %w", value.WAN.Interface, err)
@@ -62,7 +62,7 @@ func EnsureLink(value config.Config) (netlink.Link, error) {
 		return parent, nil
 	}
 
-	return ensureVLAN(value, parent)
+	return ensureVLAN(value, parent, vlanCreationIntentPath)
 }
 
 type vlanLinkOperations struct {
@@ -83,32 +83,43 @@ func systemVLANLinkOperations() vlanLinkOperations {
 	}
 }
 
-func ensureVLAN(value config.Config, parent netlink.Link) (netlink.Link, error) {
-	return ensureVLANWithOperations(value, parent, systemVLANLinkOperations())
+func ensureVLAN(value config.Config, parent netlink.Link, vlanCreationIntentPath string) (netlink.Link, error) {
+	return ensureVLANWithOperations(value, parent, vlanCreationIntentPath, systemVLANLinkOperations())
 }
 
-func ensureVLANWithOperations(value config.Config, parent netlink.Link, ops vlanLinkOperations) (netlink.Link, error) {
-	if err := removeManagedVLAN(value, ops); err != nil {
+func ensureVLANWithOperations(value config.Config, parent netlink.Link, vlanCreationIntentPath string, ops vlanLinkOperations) (netlink.Link, error) {
+	persisted, err := loadVLANCreationIntent(vlanCreationIntentPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := removeManagedVLAN(value, persisted, ops); err != nil {
 		return nil, err
 	}
 	attributes := netlink.NewLinkAttrs()
 	attributes.Name = value.WAN.VLANInterface
 	attributes.ParentIndex = parent.Attrs().Index
 	vlan := &netlink.Vlan{LinkAttrs: attributes, VlanId: value.WAN.VLAN}
+	intent := vlanCreationIntent{Name: attributes.Name, ParentIndex: attributes.ParentIndex, VLANID: vlan.VlanId}
+	if err := saveVLANCreationIntent(vlanCreationIntentPath, intent); err != nil {
+		return nil, err
+	}
 	if err := ops.addLink(vlan); err != nil {
-		return nil, fmt.Errorf("create VLAN interface: %w", err)
+		return nil, errors.Join(fmt.Errorf("create VLAN interface: %w", err), removeVLANCreationIntent(vlanCreationIntentPath))
+	}
+	intent.LinkIndex = vlan.Attrs().Index
+	if err := saveVLANCreationIntent(vlanCreationIntentPath, intent); err != nil {
+		return nil, errors.Join(err, deleteCreatedVLANAndItsCreationIntent(vlan, vlanCreationIntentPath, ops))
 	}
 	if err := startVLAN(vlan, value.WAN.VLANMAC, ops); err != nil {
-		_ = ops.deleteLink(vlan)
-
-		return nil, err
+		return nil, errors.Join(err, deleteCreatedVLANAndItsCreationIntent(vlan, vlanCreationIntentPath, ops))
 	}
 	// netlink.LinkSetAlias changes the kernel link and leaves the Alias field of its argument empty.
 	created, err := ops.findLinkByIndex(vlan.Attrs().Index)
 	if err != nil {
-		_ = ops.deleteLink(vlan)
-
-		return nil, fmt.Errorf("read back VLAN interface %s: %w", vlan.Attrs().Name, err)
+		return nil, errors.Join(fmt.Errorf("read back VLAN interface %s: %w", vlan.Attrs().Name, err), deleteCreatedVLANAndItsCreationIntent(vlan, vlanCreationIntentPath, ops))
+	}
+	if err := removeVLANCreationIntent(vlanCreationIntentPath); err != nil {
+		return nil, errors.Join(err, deleteCreatedVLANAndItsCreationIntent(vlan, vlanCreationIntentPath, ops))
 	}
 
 	return created, nil
@@ -138,7 +149,7 @@ func RemoveLink(value config.Config, created netlink.Link) error {
 	return nil
 }
 
-func removeManagedVLAN(value config.Config, ops vlanLinkOperations) error {
+func removeManagedVLAN(value config.Config, persisted persistedVLANCreationIntent, ops vlanLinkOperations) error {
 	name := value.WAN.VLANInterface
 	existing, err := ops.findLinkByName(name)
 	if err != nil {
@@ -152,7 +163,7 @@ func removeManagedVLAN(value config.Config, ops vlanLinkOperations) error {
 	if !ok {
 		return fmt.Errorf("%w: %s", errInterfaceNotVLAN, name)
 	}
-	if !managedVLAN(vlan) {
+	if !managedVLAN(vlan) && !persisted.describesVLAN(vlan) {
 		parent := fmt.Sprintf("link index %d", vlan.Attrs().ParentIndex)
 		if link, err := ops.findLinkByIndex(vlan.Attrs().ParentIndex); err == nil {
 			parent = link.Attrs().Name

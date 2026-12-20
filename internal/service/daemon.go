@@ -46,6 +46,8 @@ const (
 	proxyConfigPath  = "/run/udm-iptv/proxy.conf"
 	// The kernel resets the IPv6 sysctl knobs at boot, and the runtimeDir tmpfs drops this file with them.
 	ipv6SysctlBaselineFile = "ipv6-sysctl-baseline.json"
+	// A reboot deletes the VLAN, and the runtimeDir tmpfs drops this file with it.
+	vlanCreationIntentFile = "vlan-creation-intent.json"
 )
 
 const (
@@ -188,7 +190,7 @@ func claimNetwork(value config.Config) (claimedNetwork, func() error, error) {
 	if err != nil {
 		return claimedNetwork{}, nil, errors.Join(err, release())
 	}
-	link, err := network.EnsureLink(value)
+	link, err := network.EnsureLink(value, filepath.Join(runtimeDir, vlanCreationIntentFile))
 	if err != nil {
 		return claimedNetwork{}, nil, errors.Join(fmt.Errorf("prepare the IPTV interface: %w", err), release())
 	}

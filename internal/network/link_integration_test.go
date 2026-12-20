@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"testing"
 
 	"github.com/vishvananda/netlink"
@@ -44,7 +45,7 @@ func mustRemoveLink(t *testing.T, value config.Config, created netlink.Link) {
 
 func mustEnsureLink(t *testing.T, value config.Config) netlink.Link {
 	t.Helper()
-	link, err := EnsureLink(value)
+	link, err := EnsureLink(value, filepath.Join(t.TempDir(), "vlan-creation-intent.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

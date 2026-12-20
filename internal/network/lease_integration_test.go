@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -172,7 +173,8 @@ func TestKernelVLANRequiresOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := kernelLink(t, "iptv-test")
-	if _, err := ensureVLAN(value, parent); !errors.Is(err, errForeignVLAN) {
+	vlanCreationIntentPath := filepath.Join(t.TempDir(), "vlan-creation-intent.json")
+	if _, err := ensureVLAN(value, parent, vlanCreationIntentPath); !errors.Is(err, errForeignVLAN) {
 		t.Fatalf("foreign matching VLAN accepted: %v", err)
 	}
 	after := kernelLink(t, "iptv-test")
@@ -182,7 +184,7 @@ func TestKernelVLANRequiresOwnership(t *testing.T) {
 	if err := netlink.LinkSetAlias(after, linkAlias); err != nil {
 		t.Fatal(err)
 	}
-	replaced, err := ensureVLAN(value, parent)
+	replaced, err := ensureVLAN(value, parent, vlanCreationIntentPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +195,34 @@ func TestKernelVLANRequiresOwnership(t *testing.T) {
 	if err != nil || !owned(persisted) {
 		t.Fatalf("replacement ownership missing: %v, %v", persisted, err)
 	}
+}
+
+func TestKernelVLANCreationIntentReplacesTheUnmarkedVLANOfADeadRun(t *testing.T) {
+	enterPrivateNamespace(t)
+	parent := kernelDummy(t, "parent-test")
+	value := config.DefaultKPN()
+	value.WAN.Interface = "parent-test"
+	value.WAN.VLANInterface = "iptv-test"
+	value.WAN.VLAN = 4
+	leftover := &netlink.Vlan{Name: "iptv-test", ParentIndex: parent.Attrs().Index, VlanId: 4}
+	if err := netlink.LinkAdd(leftover); err != nil {
+		t.Fatal(err)
+	}
+	vlanCreationIntentPath := filepath.Join(t.TempDir(), "vlan-creation-intent.json")
+	writeVLANCreationIntent(t, vlanCreationIntentPath, vlanCreationIntent{Name: "iptv-test", ParentIndex: parent.Attrs().Index, VLANID: 4, LinkIndex: leftover.Index + 1})
+	if _, err := ensureVLAN(value, parent, vlanCreationIntentPath); !errors.Is(err, errForeignVLAN) {
+		t.Fatalf("an intent naming another interface index adopted the unmarked VLAN: %v", err)
+	}
+	writeVLANCreationIntent(t, vlanCreationIntentPath, vlanCreationIntent{Name: "iptv-test", ParentIndex: parent.Attrs().Index, VLANID: 4, LinkIndex: leftover.Index})
+
+	replacement, err := ensureVLAN(value, parent, vlanCreationIntentPath)
+	if err != nil {
+		t.Fatalf("the intent of the dead run did not release its unmarked VLAN: %v", err)
+	}
+	if replacement.Attrs().Index == leftover.Index || !owned(replacement) {
+		t.Fatalf("ensureVLAN returned %+v, want a marked replacement of index %d", replacement.Attrs(), leftover.Index)
+	}
+	assertVLANCreationIntentAbsent(t, vlanCreationIntentPath)
 }
 
 func TestKernelBorrowedFinalAddressPreservesForeignRoute(t *testing.T) {
