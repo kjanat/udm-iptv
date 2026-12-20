@@ -12,6 +12,8 @@ import (
 
 	"github.com/getsentry/sentry-go"
 	"github.com/getsentry/sentry-go/attribute"
+
+	"github.com/kjanat/udm-iptv/internal/config"
 )
 
 const (
@@ -312,6 +314,36 @@ func (aliases *reportAddressAliases) redactStringAttribute(value attribute.Value
 	}
 
 	return attribute.StringSliceValue(texts)
+}
+
+func redactMetricAttributesExceptCatalogNATDestinations(metric *sentry.Metric, selectedProfileID string) map[string]attribute.Value {
+	redacted := newReportAddressAliases().redactStringAttributes(metric.Attributes)
+	if metric.Name != MetricNATDestinationPackets {
+		return redacted
+	}
+	destination, present := metric.Attributes[MetricAttributeNATDestination]
+	if present && natDestinationListedByTheCatalogProfile(selectedProfileID, destination.AsString()) {
+		redacted[MetricAttributeNATDestination] = destination
+	}
+
+	return redacted
+}
+
+func natDestinationListedByTheCatalogProfile(profileID, destination string) bool {
+	profile, found := config.DefaultCatalog().Profile(profileID)
+	if !found {
+		return false
+	}
+	reported, err := netip.ParsePrefix(destination)
+	if err != nil {
+		return false
+	}
+
+	return slices.ContainsFunc(profile.Config.WAN.NATDestinations, func(listed string) bool {
+		catalogPrefix, _ := netip.ParsePrefix(listed)
+
+		return catalogPrefix.Masked() == reported.Masked()
+	})
 }
 
 func compressLargeDiagnostics(attachment *sentry.Attachment) *sentry.Attachment {

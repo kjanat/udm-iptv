@@ -54,7 +54,7 @@ A persistent installation ID correlates enabled operational reporting even when 
 - Which settings changed, configuration revisions and saved/applied change timestamps.
 - Availability and queryable build information for both proxy programs, including the unselected alternative. Configuration reports and hourly observations carry the structured inventory. Event tags and log/metric attributes include `proxy.improxy.available`, `proxy.igmpproxy.available`, their `.source`, known `.version`, `.package_version`, `.build_id`, `.revision` and feature statuses. Group these by the existing model and firmware tags; a source of `unknown` is a discovery failure, not confirmed absence. Package versions, binary versions and VCS revisions stay separate. Features without build-specific evidence remain unknown.
 - A random installation ID connects configuration history with failures.
-- Repeated configuration reports reuse the most recently observed network identity during the lookup interval and retain its observation timestamp. Lookup failures retain their cause.
+- Repeated configuration reports reuse the most recently observed network identity during the lookup interval and retain its observation timestamp. Lookup failures retain their cause, with every address in it replaced by an alias.
 - Hourly service observations carry uptime, restart count, active state and configuration revision. They do not repeat the configuration. Unhealthy observations and increases in the restart count include a diagnostics snapshot: service and proxy state, interface addresses and routes, per-route multicast counters, bridge memberships, NAT counters and the last DHCP lease. The local service log records counters of removed NAT rules.
 - Hourly service observations also carry `delivery_failures_since_process_start`: how often the service failed to deliver telemetry since it started, counted per signal and fixed category, such as `transport`/`request-failed` or `logs`/`minute-budget-exhausted`. Each count names only its signal and category.
 - Provider guesses remain separate from your selected provider profile.
@@ -66,7 +66,7 @@ Network identity lookup reads your WAN address from the kernel and matches it ag
 Sentry also sees your connection's public IP during reporting.
 Disabling network identity removes the IP, ASN and PTR fields and the lookups.
 
-Packet payloads and the files of `udm-iptv diagnose --capture` stay on the router. SDK collection of HTTP headers, cookies and request bodies is off. Error reports, diagnostic attachments and program logs carry their text with addresses replaced, see [Address redaction](#address-redaction).
+Packet payloads and the files of `udm-iptv diagnose --capture` stay on the router. SDK collection of HTTP headers, cookies and request bodies is off. Error reports, diagnostic attachments, program logs, metric attributes and network identity lookup errors carry their text with addresses replaced, see [Address redaction](#address-redaction).
 
 The maintainer controls Sentry access and retention.
 The CLI cannot delete reports already received by Sentry.
@@ -75,7 +75,7 @@ Reporting failures do not prevent IPTV operations.
 
 ## Address redaction
 
-Error reports, traces and program logs replace every IPv4, IPv6 and MAC address with an alias before they leave the router. The replacement covers exception and panic text, breadcrumbs, span descriptions and span data, log lines and their text attributes, the diagnostics attachment, the subprocess output attachments and the diagnostics snapshot of an hourly observation.
+Error reports, traces, program logs and metrics replace every IPv4, IPv6 and MAC address with an alias before they leave the router. The replacement covers exception and panic text, breadcrumbs, span descriptions and span data, log lines and their text attributes, metric text attributes, the diagnostics attachment, the subprocess output attachments, the diagnostics snapshot of an hourly observation and the text of a network identity lookup error.
 
 | Address                                         | Alias                 |
 | ----------------------------------------------- | --------------------- |
@@ -93,8 +93,8 @@ Sent as is:
 
 - `0.0.0.0/8`, `127.0.0.0/8`, `255.0.0.0/8` with its netmasks and the broadcast address, `::` and `::1`.
 - The configuration report of `--telemetry-presets`: the complete configuration file with its MAC, static address, routes and NAT destinations.
-- The network identity of `--telemetry-network-identity`: public IP, ASN, PTR and the text of a lookup error.
-- Metric attributes. `nat.destination.packets` carries the configured NAT destination prefix.
+- The network identity of `--telemetry-network-identity`: public IP, ASN and PTR.
+- The `destination` attribute of `nat.destination.packets` when the built-in provider profile you selected lists that exact prefix, such as `213.75.0.0/16` for `kpn`. Any other destination prefix carries an alias, such as `<public-ip-1>/21`. A custom profile sends every destination as an alias.
 - Tags that udm-iptv sets itself: release, model, firmware, proxy inventory and installation ID.
 - Hostnames, interface names and file paths.
 

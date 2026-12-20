@@ -453,13 +453,15 @@ func (r *Reporter) filterResearchLog(log *sentry.Log) *sentry.Log {
 		r.countDeliveryFailureClassifiedFromError("presets", err)
 		return nil
 	}
+	aliases := newReportAddressAliases()
 	if report.Observation != nil {
-		report.Observation.Snapshot = newReportAddressAliases().redactBytes(report.Observation.Snapshot)
+		report.Observation.Snapshot = aliases.redactBytes(report.Observation.Snapshot)
 	}
 	if !r.networkEnabled() {
 		report.Network = nil
 	} else if report.Network != nil {
 		clean := cleanIdentity(config.DefaultCatalog(), *report.Network)
+		clean.LookupError = aliases.redactString(clean.LookupError)
 		report.Network = &clean
 	}
 	payload, err := json.Marshal(report)

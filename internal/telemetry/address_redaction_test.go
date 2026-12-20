@@ -14,6 +14,7 @@ import (
 	"github.com/getsentry/sentry-go"
 	"github.com/getsentry/sentry-go/attribute"
 
+	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/config/configtest"
 )
 
@@ -239,22 +240,48 @@ func TestTraceSpansAreRedacted(t *testing.T) {
 	t.Fatal("transaction missing")
 }
 
-func TestNetworkIdentityAndSettingsAreSentAsIs(t *testing.T) {
+func TestConfigurationReportSendsTheDocumentedSettingsAsIs(t *testing.T) {
 	r, transport := researchReporter(t)
 	value := configtest.Custom()
 	value.WAN.VLANMAC = receiverHardwareID
+	value.WAN.DHCP = false
+	value.WAN.StaticAddress = leasedAddress + "/20"
 	value.WAN.NATDestinations = append(value.WAN.NATDestinations, "213.75.112.0/21")
-	identity := NetworkIdentity{IP: "11.22.33.44", IPSource: ipSourceWAN, PTR: "customer.kpn.net.", LookupError: "lookup 11.22.33.44 on 192.168.1.1:53 timed out"}
-	if err := r.RecordConfiguration(t.Context(), value, true, func(context.Context) NetworkIdentity { return identity }); err != nil {
+	if err := r.RecordConfiguration(t.Context(), value, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	report := reportAt(t, transport, 0)
-	if report.Network == nil || report.Network.IP != "11.22.33.44" || report.Network.PTR != "customer.kpn.net." || report.Network.LookupError != identity.LookupError {
-		t.Fatalf("network identity = %+v", report.Network)
-	}
 	assertEqual(t, "VLAN hardware address", report.Settings.WAN.VLANMAC, receiverHardwareID)
+	assertEqual(t, "static address", report.Settings.WAN.StaticAddress, leasedAddress+"/20")
 	if !strings.Contains(strings.Join(report.Settings.WAN.NATDestinations, " "), "213.75.112.0/21") {
 		t.Fatalf("NAT destinations = %q", report.Settings.WAN.NATDestinations)
+	}
+}
+
+func TestNetworkIdentityLookupErrorCarriesAliasesBesideTheDocumentedIdentity(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name        string
+		lookupError string
+		want        string
+	}{
+		{"resolver and public address in the lookup error", "lookup 11.22.33.44 on 192.168.1.1:53 timed out", "lookup <public-ip-1> on <private-ip-1>:53 timed out"},
+		{"lookup error without an address", "request public IP: context deadline exceeded after 3000 ms", "request public IP: context deadline exceeded after 3000 ms"},
+		{"no lookup error", "", ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			r, transport := researchReporter(t)
+			identity := NetworkIdentity{IP: "11.22.33.44", IPSource: ipSourceWAN, PTR: "customer.kpn.net.", LookupError: testCase.lookupError}
+			if err := r.RecordConfiguration(t.Context(), configtest.Custom(), true, func(context.Context) NetworkIdentity { return identity }); err != nil {
+				t.Fatal(err)
+			}
+			report := reportAt(t, transport, 0)
+			if report.Network == nil || report.Network.IP != "11.22.33.44" || report.Network.PTR != "customer.kpn.net." {
+				t.Fatalf("network identity = %+v", report.Network)
+			}
+			assertEqual(t, "lookup error", report.Network.LookupError, testCase.want)
+		})
 	}
 }
 
@@ -286,12 +313,69 @@ func TestObservationSnapshotIsRedacted(t *testing.T) {
 	}
 }
 
-func TestMetricAttributesAreSentAsIs(t *testing.T) {
+func TestNATDestinationMetricKeepsOnlyTheCatalogPrefixesOfTheSelectedProfile(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name            string
+		selectedProfile string
+		metricName      string
+		destination     string
+		want            string
+	}{
+		{"public catalog prefix of the selected profile", "kpn", MetricNATDestinationPackets, "213.75.0.0/16", "213.75.0.0/16"},
+		{"private catalog prefix of the selected profile", "solcon", MetricNATDestinationPackets, "10.0.0.0/8", "10.0.0.0/8"},
+		{"prefix inside a catalog prefix of the selected profile", "kpn", MetricNATDestinationPackets, "213.75.112.0/21", "<public-ip-1>/21"},
+		{"catalog prefix of another profile", "magentatv", MetricNATDestinationPackets, "213.75.0.0/16", "<public-ip-1>/16"},
+		{"custom profile", config.ProfileCustom, MetricNATDestinationPackets, "213.75.0.0/16", "<public-ip-1>/16"},
+		{"no selected profile", "", MetricNATDestinationPackets, "10.0.0.0/8", "<private-ip-1>/8"},
+		{"destination that is not a prefix", "kpn", MetricNATDestinationPackets, "eth8 " + leaseRouter, "eth8 <private-ip-1>"},
+		{"catalog prefix in another metric", "kpn", "other.metric", "213.75.0.0/16", "<public-ip-1>/16"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newRecordingReporter(t, testSettings())
+			defer r.Close()
+			r.SetMetadata("UDMPRO", "5.1.31", "", "", "improxy", testCase.selectedProfile)
+			metric := r.filterMetric(&sentry.Metric{Name: testCase.metricName, Attributes: map[string]attribute.Value{
+				MetricAttributeNATDestination: attribute.StringValue(testCase.destination),
+				"attempt":                     attribute.Int64Value(2),
+			}})
+			if metric == nil {
+				t.Fatal("metric dropped")
+			}
+			assertAttribute(t, "metric", metric.Attributes, MetricAttributeNATDestination, testCase.want)
+			assertEqual(t, "attempt", metric.Attributes["attempt"].AsInt64(), 2)
+			assertAttribute(t, "metric", metric.Attributes, "sentry.release", r.release)
+		})
+	}
+}
+
+func TestNATDestinationMetricWithoutADestinationGainsNone(t *testing.T) {
 	r, _ := newRecordingReporter(t, testSettings())
 	defer r.Close()
-	metric := r.filterMetric(&sentry.Metric{Name: "nat.destination.packets", Attributes: map[string]attribute.Value{"destination": attribute.StringValue("213.75.112.0/21")}})
+	r.SetMetadata("UDMPRO", "5.1.31", "", "", "improxy", "kpn")
+	metric := r.filterMetric(&sentry.Metric{Name: MetricNATDestinationPackets})
 	if metric == nil {
 		t.Fatal("metric dropped")
 	}
-	assertAttribute(t, "metric", metric.Attributes, "destination", "213.75.112.0/21")
+	if destination, present := metric.Attributes[MetricAttributeNATDestination]; present {
+		t.Fatalf("destination = %v", destination.AsInterface())
+	}
+	assertAttribute(t, "metric", metric.Attributes, "sentry.release", r.release)
+}
+
+func TestMetricStringAttributesCarryAliases(t *testing.T) {
+	r, _ := newRecordingReporter(t, testSettings())
+	defer r.Close()
+	metric := r.filterMetric(&sentry.Metric{Name: "operation.completed", Attributes: map[string]attribute.Value{
+		"operation": attribute.StringValue("probe " + leaseRouter),
+		"receivers": attribute.StringSliceValue([]string{receiverAddress, receiverHardwareID}),
+	}})
+	if metric == nil {
+		t.Fatal("metric dropped")
+	}
+	assertAttribute(t, "metric", metric.Attributes, "operation", "probe <private-ip-1>")
+	if receivers := metric.Attributes["receivers"].AsStringSlice(); len(receivers) != 2 || receivers[0] != "<private-ip-2>" || receivers[1] != "<mac-1>" {
+		t.Fatalf("receivers = %q", receivers)
+	}
 }

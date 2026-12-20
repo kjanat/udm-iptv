@@ -130,7 +130,7 @@ func reportNAT(ctx context.Context, reporter metricReporter, rules []network.NAT
 		}
 		packets += rule.Packets
 		bytes += rule.Bytes
-		reporter.Gauge(ctx, "nat.destination.packets", float64(rule.Packets), telemetry.String("destination", rule.Destination))
+		reporter.Gauge(ctx, telemetry.MetricNATDestinationPackets, float64(rule.Packets), telemetry.String(telemetry.MetricAttributeNATDestination, rule.Destination))
 	}
 	reporter.Gauge(ctx, "nat.packets", float64(packets))
 	reporter.Gauge(ctx, "nat.bytes", float64(bytes))

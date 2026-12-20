@@ -476,6 +476,12 @@ func (r *Reporter) failure(ctx context.Context, operation string, err error, pan
 	r.hub.CaptureEvent(event)
 }
 
+// The per-destination NAT packet gauge and its prefix attribute.
+const (
+	MetricNATDestinationPackets   = "nat.destination.packets"
+	MetricAttributeNATDestination = "destination"
+)
+
 // Attribute labels a metric sample.
 type Attribute = attribute.Builder
 
@@ -692,7 +698,7 @@ func (r *Reporter) filterMetric(metric *sentry.Metric) *sentry.Metric {
 	if !r.settings.Metrics || !r.allow("metrics", metricsPerMinute) {
 		return nil
 	}
-	metric.Attributes = r.mergeAttributes(metric.Attributes)
+	metric.Attributes = r.mergeAttributes(redactMetricAttributesExceptCatalogNATDestinations(metric, r.metadata["profile"]))
 
 	return metric
 }
