@@ -287,6 +287,156 @@ func assertRecoveredConfiguration(recovery context.Context, t *testing.T, check 
 	}
 }
 
+type configurationFileChangeDuringConfigureSet struct {
+	name                        string
+	fileBeforeConfigureSet      bool
+	changeFileUnderTheLock      func(t *testing.T, path string)
+	wantConfigureSetToBeRefused bool
+}
+
+func saveConcurrentDebugConfiguration(t *testing.T, path string) {
+	t.Helper()
+	concurrent := configtest.KPN()
+	concurrent.Proxy.Debug = true
+	if err := config.Save(path, concurrent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func removeConfigurationFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigureSetRefusesToOverwriteAConfigurationSavedAfterItLoaded(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []configurationFileChangeDuringConfigureSet{
+		{name: "saved file left unchanged", fileBeforeConfigureSet: true},
+		{name: "fresh console left unconfigured"},
+		{name: "saved file changed", fileBeforeConfigureSet: true, changeFileUnderTheLock: saveConcurrentDebugConfiguration, wantConfigureSetToBeRefused: true},
+		{name: "file created on a fresh console", changeFileUnderTheLock: saveConcurrentDebugConfiguration, wantConfigureSetToBeRefused: true},
+		{name: "saved file deleted", fileBeforeConfigureSet: true, changeFileUnderTheLock: removeConfigurationFile, wantConfigureSetToBeRefused: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			outcome := runConfigureSetAgainstAConcurrentChange(t, testCase)
+			if testCase.wantConfigureSetToBeRefused {
+				assertConfigureSetWasRefusedAndLeftTheConcurrentChange(t, outcome)
+				return
+			}
+			saved, err := config.Load(outcome.path)
+			if outcome.err != nil || err != nil || !saved.Proxy.QuickLeave {
+				t.Fatalf("configure set = %v, saved %+v, %v", outcome.err, saved.Proxy, err)
+			}
+		})
+	}
+}
+
+type configureSetOutcomeAgainstAConcurrentChange struct {
+	application                          *Application
+	output                               *bytes.Buffer
+	path                                 string
+	fileContentsAfterTheConcurrentChange []byte
+	err                                  error
+}
+
+func runConfigureSetAgainstAConcurrentChange(t *testing.T, testCase configurationFileChangeDuringConfigureSet) configureSetOutcomeAgainstAConcurrentChange {
+	t.Helper()
+	directory := t.TempDir()
+	outcome := configureSetOutcomeAgainstAConcurrentChange{output: &bytes.Buffer{}, path: filepath.Join(directory, "config.json")}
+	if testCase.fileBeforeConfigureSet {
+		if err := config.Save(outcome.path, configtest.KPN()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outcome.application = &Application{
+		Version: "test", ConfigPath: outcome.path, StateDir: filepath.Join(directory, "state"), Out: outcome.output, Err: outcome.output, seed: seedBR0,
+		proxyPreflight: func(context.Context) error {
+			if testCase.changeFileUnderTheLock != nil {
+				testCase.changeFileUnderTheLock(t, outcome.path)
+				outcome.fileContentsAfterTheConcurrentChange = readConfigurationFileOrNil(t, outcome.path)
+			}
+			return nil
+		},
+	}
+	command := outcome.application.root()
+	command.SetArgs([]string{"configure", "set", "--quickleave=true"})
+	outcome.err = command.Execute()
+
+	return outcome
+}
+
+func assertConfigureSetWasRefusedAndLeftTheConcurrentChange(t *testing.T, outcome configureSetOutcomeAgainstAConcurrentChange) {
+	t.Helper()
+	if !errors.Is(outcome.err, errConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt) {
+		t.Fatalf("configure set over a concurrent change = %v", outcome.err)
+	}
+	if after := readConfigurationFileOrNil(t, outcome.path); !bytes.Equal(after, outcome.fileContentsAfterTheConcurrentChange) {
+		t.Fatalf("configure set replaced the concurrent change %q with %q", outcome.fileContentsAfterTheConcurrentChange, after)
+	}
+	if outcome.application.reportConfig != nil || strings.Contains(outcome.output.String(), "Configuration saved") {
+		t.Fatalf("reported a refused configuration change: %s", outcome.output)
+	}
+}
+
+func readConfigurationFileOrNil(t *testing.T, path string) []byte {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contents
+}
+
+func TestConfigureSetReportsAnUnreadableConfigurationFileBeforeWriting(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.json")
+	if err := os.Mkdir(path, filemode.PrivateDir); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}, seed: seedBR0}
+	command := application.root()
+	command.SetArgs([]string{"configure", "set", "--quickleave=true"})
+	err := command.Execute()
+	if err == nil || !strings.Contains(err.Error(), "load configuration from "+path) {
+		t.Fatalf("configure set over an unreadable configuration file = %v", err)
+	}
+	if info, statErr := os.Stat(path); statErr != nil || !info.IsDir() {
+		t.Fatalf("configure set replaced the unreadable configuration file: %v, %v", info, statErr)
+	}
+}
+
+func TestConfigureSetReportsAConfigurationFileUnreadableUnderTheLock(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.json")
+	if err := config.Save(path, configtest.KPN()); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{
+		Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &bytes.Buffer{}, Err: &bytes.Buffer{},
+		proxyPreflight: func(context.Context) error {
+			removeConfigurationFile(t, path)
+			return os.Mkdir(path, filemode.PrivateDir)
+		},
+	}
+	command := application.root()
+	command.SetArgs([]string{"configure", "set", "--quickleave=true"})
+	err := command.Execute()
+	if err == nil || !strings.Contains(err.Error(), "check the configuration being replaced") {
+		t.Fatalf("configure set over a configuration file unreadable under the lock = %v", err)
+	}
+	if info, statErr := os.Stat(path); statErr != nil || !info.IsDir() {
+		t.Fatalf("configure set replaced the unreadable configuration file: %v, %v", info, statErr)
+	}
+}
+
 func TestConfigureSetRejectsUnknownProfile(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
