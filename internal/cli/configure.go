@@ -75,7 +75,7 @@ var (
 	errUnknownSetting       = errors.New("unknown setting")
 	errIGMPVersionIgmpproxy = errors.New("igmpproxy queries with IGMPv2 only; --igmp-version applies to improxy")
 
-	errConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt = errors.New("another udm-iptv command saved the configuration after this command loaded it; this command wrote none of its changes, so run it again")
+	errConfigurationFileChangedByAnotherCommandSinceThisCommandLoadedIt = errors.New("another udm-iptv command saved the configuration after this command loaded it, and this command wrote none of its changes. Run this command again")
 )
 
 const (

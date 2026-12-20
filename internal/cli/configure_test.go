@@ -313,7 +313,7 @@ func removeConfigurationFile(t *testing.T, path string) {
 func TestConfigureSetRefusesToOverwriteAConfigurationSavedAfterItLoaded(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []configurationFileChangeDuringConfigureSet{
-		{name: "saved file left unchanged", fileBeforeConfigureSet: true},
+		{name: "saved file untouched by another command", fileBeforeConfigureSet: true},
 		{name: "fresh console left unconfigured"},
 		{name: "saved file changed", fileBeforeConfigureSet: true, changeFileUnderTheLock: saveConcurrentDebugConfiguration, wantConfigureSetToBeRefused: true},
 		{name: "file created on a fresh console", changeFileUnderTheLock: saveConcurrentDebugConfiguration, wantConfigureSetToBeRefused: true},
