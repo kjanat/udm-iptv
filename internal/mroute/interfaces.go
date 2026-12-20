@@ -2,6 +2,7 @@ package mroute
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,30 @@ type Interfaces struct {
 	Names                          []string `json:"names"`
 	KernelTableWithDottedAddresses string   `json:"kernelTableWithDottedAddresses"`
 	Error                          string   `json:"error,omitempty"`
+}
+
+// UnmarshalJSON accepts a hex address table under "raw" and rewrites it with dotted addresses.
+func (table *Interfaces) UnmarshalJSON(data []byte) error {
+	var encoded struct {
+		Names                          []string `json:"names"`
+		KernelTableWithDottedAddresses string   `json:"kernelTableWithDottedAddresses"`
+		KernelTableWithHexAddresses    string   `json:"raw"`
+		Error                          string   `json:"error"`
+	}
+	if err := json.Unmarshal(data, &encoded); err != nil {
+		return fmt.Errorf("decode multicast interface table: %w", err)
+	}
+	*table = Interfaces{Names: encoded.Names, KernelTableWithDottedAddresses: encoded.KernelTableWithDottedAddresses, Error: encoded.Error}
+	if table.KernelTableWithDottedAddresses != "" || encoded.KernelTableWithHexAddresses == "" {
+		return nil
+	}
+	decoded, err := vifTableWithDottedAddresses(encoded.KernelTableWithHexAddresses)
+	table.KernelTableWithDottedAddresses = decoded
+	if err != nil {
+		table.Error = strings.TrimPrefix(table.Error+"\n"+err.Error(), "\n")
+	}
+
+	return nil
 }
 
 const undecodableVIFAddressPlaceholder = "undecodable"

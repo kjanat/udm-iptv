@@ -1,8 +1,10 @@
 package mroute
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -146,5 +148,67 @@ func TestOversizeInterfaceTableShowsVIFAddressesAsDottedQuads(t *testing.T) {
 	}
 	if table.Error != "read vif: "+errTruncated.Error() {
 		t.Fatalf("error = %q", table.Error)
+	}
+}
+
+func TestInterfacesDecodeTheHexTableUnderRawWithDottedAddresses(t *testing.T) {
+	for _, test := range []struct {
+		name, encoded string
+		want          Interfaces
+	}{
+		{
+			name:    "hex table under raw",
+			encoded: `{"names":["br0"],"raw":"Interface Flags Local Remote\n1 br0 00000 010AA8C0 00000000\n"}`,
+			want:    Interfaces{Names: []string{"br0"}, KernelTableWithDottedAddresses: "Interface Flags Local Remote\n1 br0 00000 192.168.10.1 0.0.0.0\n"},
+		},
+		{
+			name:    "dotted table beside a hex table under raw",
+			encoded: `{"names":["br0"],"kernelTableWithDottedAddresses":"Interface Flags Local Remote\n1 br0 00000 192.168.10.1 0.0.0.0\n","raw":"Interface Flags Local Remote\n1 br0 00000 0100A8C0 00000000\n"}`,
+			want:    Interfaces{Names: []string{"br0"}, KernelTableWithDottedAddresses: "Interface Flags Local Remote\n1 br0 00000 192.168.10.1 0.0.0.0\n"},
+		},
+		{
+			name:    "undecodable address under raw",
+			encoded: `{"raw":"Interface Flags Local Remote\n1 br0 00000 010AA8C 00000000\n"}`,
+			want:    Interfaces{KernelTableWithDottedAddresses: "Interface Flags Local Remote\n1 br0 00000 undecodable 0.0.0.0\n", Error: "invalid multicast table address: Local column of row 1"},
+		},
+		{
+			name:    "undecodable address under raw beside a read error",
+			encoded: `{"raw":"Interface Flags Local Remote\n1 br0 00000 010AA8C 00000000","error":"read net/ip_mr_vif: multicast table is truncated"}`,
+			want:    Interfaces{KernelTableWithDottedAddresses: "Interface Flags Local Remote\n1 br0 00000 undecodable 0.0.0.0", Error: "read net/ip_mr_vif: multicast table is truncated\ninvalid multicast table address: Local column of row 1"},
+		},
+		{
+			name:    "no table",
+			encoded: `{"error":"read net/ip_mr_vif: permission denied"}`,
+			want:    Interfaces{Error: "read net/ip_mr_vif: permission denied"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var decoded Interfaces
+			if err := json.Unmarshal([]byte(test.encoded), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded, test.want) {
+				t.Fatalf("decoded = %+v, want %+v", decoded, test.want)
+			}
+		})
+	}
+	var decoded Interfaces
+	if err := json.Unmarshal([]byte(`{"names":"br0"}`), &decoded); err == nil || !strings.Contains(err.Error(), "decode multicast interface table") {
+		t.Fatalf("malformed interfaces error = %v", err)
+	}
+}
+
+func TestInterfacesSurviveAJSONRoundTrip(t *testing.T) {
+	table := ReadInterfacesFromFileSystem(fstest.MapFS{"vif": {Data: []byte(routerVIFs)}}, "vif")
+	data, err := json.Marshal(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Interfaces
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, table) {
+		t.Fatalf("decoded = %+v, want %+v", decoded, table)
 	}
 }

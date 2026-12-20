@@ -39,6 +39,31 @@ func TestSnapshotExposesPartialProxyAndKernelEvidence(t *testing.T) {
 	}
 }
 
+func TestCaptureWithHexVIFTableUnderRawRendersDottedAddresses(t *testing.T) {
+	const capturedEvent = `{"time":"2026-09-22T22:17:40Z","type":"snapshot","snapshot":{"proxyInterfaces":{"expected":["iptv","br0"],` +
+		`"ipv4":{"names":["br0","iptv"],"raw":"Interface      BytesIn  PktsIn  BytesOut PktsOut Flags Local    Remote\n 0 iptv 0 0 0 0 00000 E347CF0A 00000000\n 1 br0 0 0 0 0 00000 010AA8C0 00000000\n"},` +
+		`"ipv6":{"names":["br0","iptv"],"raw":"Interface      BytesIn  PktsIn  BytesOut PktsOut Flags\n 0 iptv 0 0 0 0 00000\n 1 br0 0 0 0 0 00000\n"}}}}`
+	event, err := exportEvent([]byte(capturedEvent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := RenderEvent(event)
+	for _, want := range []string{
+		"Kernel IPv4 multicast VIF table:\nInterface      BytesIn  PktsIn  BytesOut PktsOut Flags Local    Remote\n 0 iptv 0 0 0 0 00000 10.207.71.227 0.0.0.0\n 1 br0 0 0 0 0 00000 192.168.10.1 0.0.0.0\n",
+		"Kernel IPv6 multicast MIF table:\nInterface      BytesIn  PktsIn  BytesOut PktsOut Flags\n 0 iptv 0 0 0 0 00000\n 1 br0 0 0 0 0 00000\n",
+		"all configured interfaces registered (not a playback check)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in rendered capture:\n%s", want, text)
+		}
+	}
+	for _, kernelHexAddress := range []string{"E347CF0A", "010AA8C0"} {
+		if strings.Contains(text, kernelHexAddress) {
+			t.Fatalf("rendered capture shows kernel address %s:\n%s", kernelHexAddress, text)
+		}
+	}
+}
+
 func TestSnapshotDoesNotInventRegistrationEvidence(t *testing.T) {
 	for _, value := range []Snapshot{
 		{},
