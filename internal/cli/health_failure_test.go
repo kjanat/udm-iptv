@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/getsentry/sentry-go"
 
@@ -20,6 +21,8 @@ import (
 	"github.com/kjanat/udm-iptv/internal/config/configtest"
 	"github.com/kjanat/udm-iptv/internal/diagnostics"
 	"github.com/kjanat/udm-iptv/internal/installer"
+	"github.com/kjanat/udm-iptv/internal/mroute"
+	"github.com/kjanat/udm-iptv/internal/service"
 	"github.com/kjanat/udm-iptv/internal/telemetry"
 )
 
@@ -137,6 +140,47 @@ func TestHealthFailurePreservesSnapshotLeaseOptions(t *testing.T) {
 	for _, value := range []string{"10.207.79.141/20", "255.255.240.0", "staticroutes=10.0.0.0/8 10.207.79.1", failureJournalMessage} {
 		if !strings.Contains(local.String(), value) {
 			t.Fatalf("local snapshot omits %q", value)
+		}
+	}
+}
+
+func TestFailureAttachmentShowsKernelMulticastTableAddressesOnlyAsAliases(t *testing.T) {
+	const vifTable = "Interface      BytesIn  PktsIn  BytesOut PktsOut Flags Local    Remote\n" +
+		" 0 iptv              0       0         0       0 00000 E347CF0A 00000000\n" +
+		" 1 br0               0       0         0       0 00000 010AA8C0 00000000\n"
+	const mifTable = "Interface      BytesIn  PktsIn  BytesOut PktsOut Flags\n" +
+		" 0 iptv              0       0         0       0 00000\n"
+	const cacheTable = "Group    Origin   Iif     Pkts    Bytes    Wrong Oifs\n" +
+		"40FA00E0 D45E79C3 0     182931 76894939        0  1:1\n"
+	kernelTables := fstest.MapFS{"net/ip_mr_vif": {Data: []byte(vifTable)}, "net/ip6_mr_vif": {Data: []byte(mifTable)}}
+	ipv6 := mroute.ReadInterfacesFromFileSystem(kernelTables, "net/ip6_mr_vif")
+	forwarding, err := mroute.Parse(strings.NewReader(cacheTable), strings.NewReader(vifTable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := diagnostics.RenderSnapshot(diagnostics.Snapshot{
+		ProxyInterfaces: &service.ProxyInterfaces{Expected: []string{"iptv", "br0"}, IPv4: mroute.ReadInterfacesFromFileSystem(kernelTables, "net/ip_mr_vif"), IPv6: &ipv6},
+		Multicast:       &diagnostics.MulticastInfo{Routes: len(forwarding.Routes), Entries: forwarding.Routes},
+	})
+	capture := captureTelemetry(t)
+	var local bytes.Buffer
+	application := &Application{Err: &local}
+	_ = runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}, func(ctx context.Context) error {
+		return errors.Join(errPrivateFailure, application.publishFailureDiagnostics(ctx, []byte(report)))
+	})
+	attachment := string(healthFailureAttachment(t, capture.output()))
+	for _, value := range []string{"00000 10.207.71.227 0.0.0.0\n", "00000 192.168.10.1 0.0.0.0\n", "224.0.250.64 from 195.121.94.212: iptv -> br0", "Kernel IPv6 multicast MIF table:\n" + mifTable} {
+		if !strings.Contains(local.String(), value) {
+			t.Fatalf("local report omits %q:\n%s", value, local.String())
+		}
+	}
+	aliases := strings.NewReplacer("10.207.71.227", "<private-ip-1>", "192.168.10.1", "<private-ip-2>", "224.0.250.64", "<multicast-group-1>", "195.121.94.212", "<public-ip-1>")
+	if attachment != aliases.Replace(local.String()) {
+		t.Fatalf("outbound report:\n%s\nlocal report:\n%s", attachment, local.String())
+	}
+	for _, kernelHexAddress := range []string{"E347CF0A", "010AA8C0", "40FA00E0", "D45E79C3"} {
+		if strings.Contains(attachment, kernelHexAddress) {
+			t.Fatalf("outbound report leaks kernel address %s:\n%s", kernelHexAddress, attachment)
 		}
 	}
 }

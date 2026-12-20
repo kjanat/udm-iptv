@@ -23,7 +23,7 @@ const (
 var errDownstreamNotReady = errors.New("downstream is not ready")
 
 // ProxyInterfaces records actual kernel registration, not just the generated
-// config or process liveness. Raw tables are retained for diagnostic evidence.
+// config or process liveness. The kernel tables travel along as diagnostic evidence.
 type ProxyInterfaces struct {
 	ConfigError      string             `json:"configError,omitempty"`
 	ConfigUnreadable string             `json:"configUnreadable,omitempty"`

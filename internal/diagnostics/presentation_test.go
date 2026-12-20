@@ -145,7 +145,7 @@ func TestSnapshotPresentationOfAnIdleRouterWithoutReceiversAssignsNoWarningOrFai
 	generated := "upstream iptv\ndownstream br0\n"
 	registered := service.ProxyInterfaces{
 		Expected: []string{"iptv", "br0"},
-		IPv4:     mroute.Interfaces{Names: []string{"iptv", "br0"}, Raw: "Interface\n0 iptv 0 0\n1 br0 0 0\n"},
+		IPv4:     mroute.Interfaces{Names: []string{"iptv", "br0"}, KernelTableWithDottedAddresses: "Interface\n0 iptv 0 0\n1 br0 0 0\n"},
 	}
 	noMulticastTraffic := MulticastInfo{}
 	noReceivers := []Membership{}

@@ -96,8 +96,8 @@ func TestParseRejectsTruncatedTables(t *testing.T) {
 	if _, err := Parse(strings.NewReader(""), strings.NewReader(routerVIFs)); err == nil {
 		t.Fatal("empty cache accepted")
 	}
-	if _, err := Parse(strings.NewReader("Group Origin Iif Pkts Bytes Wrong Oifs\n40FA00E0 D45E79C3 2\n"), strings.NewReader(routerVIFs)); err == nil {
-		t.Fatal("short row accepted")
+	if _, err := Parse(strings.NewReader("Group Origin Iif Pkts Bytes Wrong Oifs\n40FA00E0 D45E79C3 2\n"), strings.NewReader(routerVIFs)); err == nil || err.Error() != "parse multicast cache row 1: multicast table is truncated" {
+		t.Fatalf("short row error = %v, want the row number without its kernel hex addresses", err)
 	}
 	table, err := Parse(strings.NewReader("Group Origin Iif Pkts Bytes Wrong Oifs\n40FA00E0 D45E79C3 7 1 2 0 9:1\n"), strings.NewReader("Interface\n"))
 	if err != nil {

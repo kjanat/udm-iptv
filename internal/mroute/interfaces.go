@@ -1,6 +1,7 @@
 package mroute
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -17,12 +18,104 @@ var (
 	ErrTableUnreadable = errors.New("multicast interface table unreadable")
 )
 
-// Interfaces preserves the kernel table as well as its decoded interface names.
+// Interfaces holds the kernel table, with its address columns as dotted
+// quads, and the interface names decoded from it.
 // Registration is independent of whether any receiver is currently watching.
 type Interfaces struct {
-	Names []string `json:"names"`
-	Raw   string   `json:"raw"`
-	Error string   `json:"error,omitempty"`
+	Names                          []string `json:"names"`
+	KernelTableWithDottedAddresses string   `json:"kernelTableWithDottedAddresses"`
+	Error                          string   `json:"error,omitempty"`
+}
+
+const undecodableVIFAddressPlaceholder = "undecodable"
+
+var vifAddressColumnHeadings = []string{"Local", "Remote"}
+
+func vifTableWithDottedAddresses(table string) (string, error) {
+	header, rows, headerEndsWithANewline := strings.Cut(table, "\n")
+	addressColumnHeadingByRowField := vifAddressColumnHeadingByRowField(strings.Fields(header))
+	if len(addressColumnHeadingByRowField) == 0 {
+		return table, nil
+	}
+	var decoded strings.Builder
+	decoded.WriteString(header)
+	if !headerEndsWithANewline {
+		return decoded.String(), nil
+	}
+	decoded.WriteByte('\n')
+	var decodeErrors error
+	for rowNumber, row := range strings.SplitAfter(rows, "\n") {
+		decodedRow, err := vifRowWithDottedAddresses(row, rowNumber+1, addressColumnHeadingByRowField)
+		decoded.WriteString(decodedRow)
+		decodeErrors = errors.Join(decodeErrors, err)
+	}
+
+	return decoded.String(), decodeErrors
+}
+
+func vifAddressColumnHeadingByRowField(headings []string) map[int]string {
+	addressColumnHeadingByRowField := map[int]string{}
+	for headingIndex, heading := range headings {
+		if slices.Contains(vifAddressColumnHeadings, heading) {
+			// The kernel's Interface heading spans the index and name columns of each row.
+			addressColumnHeadingByRowField[headingIndex+vifColumns-1] = heading
+		}
+	}
+
+	return addressColumnHeadingByRowField
+}
+
+func vifRowWithDottedAddresses(row string, rowNumber int, addressColumnHeadingByRowField map[int]string) (string, error) {
+	var decoded strings.Builder
+	var decodeErrors error
+	for fieldIndex, position := 0, 0; position < len(row); fieldIndex++ {
+		fieldStart := position + strings.IndexFunc(row[position:], isNotTableSpace)
+		if fieldStart < position {
+			decoded.WriteString(row[position:])
+
+			break
+		}
+		fieldEnd := len(row)
+		if length := strings.IndexFunc(row[fieldStart:], isTableSpace); length >= 0 {
+			fieldEnd = fieldStart + length
+		}
+		decoded.WriteString(row[position:fieldStart])
+		field := row[fieldStart:fieldEnd]
+		if heading, isAddressColumn := addressColumnHeadingByRowField[fieldIndex]; isAddressColumn {
+			dotted, decodable := dottedVIFAddress(field)
+			if !decodable {
+				dotted = undecodableVIFAddressPlaceholder
+				decodeErrors = errors.Join(decodeErrors, fmt.Errorf("%w: %s column of row %d", errAddress, heading, rowNumber))
+			}
+			field = dotted
+		}
+		decoded.WriteString(field)
+		position = fieldEnd
+	}
+
+	return decoded.String(), decodeErrors
+}
+
+func isTableSpace(character rune) bool {
+	return character == ' ' || character == '\t' || character == '\n' || character == '\r'
+}
+
+func isNotTableSpace(character rune) bool {
+	return !isTableSpace(character)
+}
+
+const kernelHexAddressDigits = 8
+
+func dottedVIFAddress(field string) (string, bool) {
+	if len(field) != kernelHexAddressDigits {
+		return "", false
+	}
+	address, decodable := procAddress(field)
+	if !decodable {
+		return "", false
+	}
+
+	return address.String(), true
 }
 
 func readTableData(reader io.Reader) ([]byte, error) {
@@ -42,10 +135,11 @@ func ReadInterfaces(ipv6 bool) Interfaces {
 	if ipv6 {
 		name = "net/ip6_mr_vif"
 	}
-	return readInterfaces(os.DirFS("/proc"), name)
+	return ReadInterfacesFromFileSystem(os.DirFS("/proc"), name)
 }
 
-func readInterfaces(system fs.FS, name string) Interfaces {
+// ReadInterfacesFromFileSystem reads the VIF or MIF table at name in system.
+func ReadInterfacesFromFileSystem(system fs.FS, name string) Interfaces {
 	file, err := system.Open(name)
 	if err != nil {
 		return Interfaces{Error: fmt.Sprintf("read %s: %v", name, err)}
@@ -53,10 +147,12 @@ func readInterfaces(system fs.FS, name string) Interfaces {
 	defer func() { _ = file.Close() }()
 	// Preserve evidence even if decoding fails; never accept a truncated table.
 	data, err := readTableData(file)
-	result := Interfaces{Raw: string(data)}
+	table, decodeErr := vifTableWithDottedAddresses(string(data))
+	result := Interfaces{KernelTableWithDottedAddresses: table}
+	err = errors.Join(err, decodeErr)
 	if err == nil {
 		var names map[string]string
-		names, err = parseVIFs(strings.NewReader(result.Raw))
+		names, err = parseVIFs(bytes.NewReader(data))
 		for _, name := range names {
 			result.Names = append(result.Names, name)
 		}

@@ -112,13 +112,13 @@ func Parse(cache, vif io.Reader) (Table, error) {
 		return Table{}, fmt.Errorf("read multicast cache header: %w", errTruncated)
 	}
 	var table Table
-	for scanner.Scan() {
+	for rowNumber := 1; scanner.Scan(); rowNumber++ {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) == 0 {
 			continue
 		}
 		if len(fields) < cacheColumns {
-			return Table{}, fmt.Errorf("parse multicast cache row %q: %w", scanner.Text(), errTruncated)
+			return Table{}, fmt.Errorf("parse multicast cache row %d: %w", rowNumber, errTruncated)
 		}
 		if fields[2] == "-1" {
 			table.Unresolved++
