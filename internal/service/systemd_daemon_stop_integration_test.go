@@ -30,7 +30,6 @@ import (
 const (
 	multicastProxyStandInMarker            = "process-multicast-proxy-stand-in"
 	systemdServiceNetworkPreparationMarker = "process-systemd-service-network-preparation"
-	systemdDaemonServiceLeaseAddress       = "192.0.2.60/24"
 	systemdDaemonServicePollInterval       = 50 * time.Millisecond
 	systemdServiceEndReportMarker          = "process-systemd-service-end-report"
 	systemdServiceEnded                    = "SYSTEMD_SERVICE_END "
@@ -162,7 +161,7 @@ func installSystemdDaemonService(t *testing.T) (context.Context, systemdDaemonSe
 	if err != nil {
 		t.Fatal(err)
 	}
-	configPath, stateDir := dhcpDaemonFixture(t, systemdDaemonServiceLeaseAddress)
+	configPath, stateDir := dhcpDaemonFixture(t)
 	proxy := fmt.Sprintf("#!/bin/sh\nexec '%s' '-test.run=^TestMulticastProxyStandInHelper$' -- %s\n", executable, multicastProxyStandInMarker)
 	if err := atomicfile.Write(filepath.Join(stateDir, "stand-ins", config.ProxyImproxy), []byte(proxy), filemode.PrivateExecutable); err != nil {
 		t.Fatal(err)

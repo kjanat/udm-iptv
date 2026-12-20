@@ -35,6 +35,8 @@ const (
 	daemonAcquiring    = "DHCP_WAIT"
 	daemonReturned     = "DAEMON_RETURN "
 	daemonWait         = 10 * time.Second
+
+	dhcpDaemonFixtureLeaseAddress = "192.0.2.60/24"
 )
 
 // TestDaemonHelper runs Daemon.Run as a child process of the ownership test.
@@ -140,7 +142,7 @@ func TestStaticRoutesReturnWithTheUplinkAddress(t *testing.T) {
 	if err := netlink.AddrAdd(uplink, firmware); err != nil {
 		t.Fatal(err)
 	}
-	waitRoute(t, uplink, "198.51.100.0/24")
+	waitForTheConfiguredRoute(t, uplink)
 
 	stopStaticDaemon(t, process)
 	assertAddress(t, uplink, "192.0.2.50/24", true)
@@ -159,7 +161,7 @@ func TestStaticRoutesReturnAfterTheUplinkGoesDownAndUp(t *testing.T) {
 		"DHCP lease": func(t *testing.T) (string, string) {
 			t.Helper()
 
-			return dhcpDaemonFixture(t, "192.0.2.60/24")
+			return dhcpDaemonFixture(t)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -177,7 +179,7 @@ func TestStaticRoutesReturnAfterTheUplinkGoesDownAndUp(t *testing.T) {
 			if err := netlink.LinkSetUp(uplink); err != nil {
 				t.Fatal(err)
 			}
-			waitRoute(t, uplink, reconcilerConfiguredRoute)
+			waitForTheConfiguredRoute(t, uplink)
 
 			stopStaticDaemon(t, process)
 			assertRoute(t, uplink, reconcilerConfiguredRoute, false)
@@ -488,22 +490,28 @@ func stateDirAfterTheFirstStart(t *testing.T) string {
 // Netlink calls from goroutines off the locked test thread reach the host network namespace.
 func reconcileLinkUpdatesOnTheLockedTestThread(t *testing.T, value config.Config, link netlink.Link, record *staticRecord, updates ...netlink.LinkUpdate) error {
 	t.Helper()
+
+	return reconcileOnTheLockedTestThread(t, value, link, record, func(cancel context.CancelFunc, returned <-chan struct{}) staticNetworkChanges {
+		return staticNetworkChanges{links: feedTheReconcilerAndCancelAfterTheLastUpdate(cancel, returned, append(updates, syntheticLinkUpdate(unix.RTM_NEWLINK, 0, 0)))}
+	})
+}
+
+func reconcileAddressUpdatesOnTheLockedTestThread(t *testing.T, value config.Config, link netlink.Link, record *staticRecord, updates ...netlink.AddrUpdate) error {
+	t.Helper()
+
+	return reconcileOnTheLockedTestThread(t, value, link, record, func(cancel context.CancelFunc, returned <-chan struct{}) staticNetworkChanges {
+		return staticNetworkChanges{addresses: feedTheReconcilerAndCancelAfterTheLastUpdate(cancel, returned, append(updates, netlink.AddrUpdate{}))}
+	})
+}
+
+func reconcileOnTheLockedTestThread(t *testing.T, value config.Config, link netlink.Link, record *staticRecord, feed func(cancel context.CancelFunc, returned <-chan struct{}) staticNetworkChanges) error {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	links := make(chan netlink.LinkUpdate)
 	returned := make(chan struct{})
-	go func() {
-		defer cancel()
-		for _, update := range append(updates, syntheticLinkUpdate(unix.RTM_NEWLINK, 0, 0)) {
-			select {
-			case links <- update:
-			case <-returned:
-				return
-			}
-		}
-	}()
+	changes := feed(cancel, returned)
 	failures := make(chan error, 1)
-	(&Daemon{StateDir: stateDirAfterTheFirstStart(t)}).restoreStaticNetwork(ctx, value, config.Addressing{}, claimedNetwork{link: link, static: record}, staticNetworkChanges{links: links}, failures)
+	(&Daemon{StateDir: stateDirAfterTheFirstStart(t)}).restoreStaticNetwork(ctx, value, config.Addressing{}, claimedNetwork{link: link, static: record}, changes, failures)
 	close(returned)
 	select {
 	case err := <-failures:
@@ -511,6 +519,28 @@ func reconcileLinkUpdatesOnTheLockedTestThread(t *testing.T, value config.Config
 	default:
 		return nil
 	}
+}
+
+func feedTheReconcilerAndCancelAfterTheLastUpdate[Update any](cancel context.CancelFunc, returned <-chan struct{}, updates []Update) <-chan Update {
+	feed := make(chan Update)
+	go func() {
+		defer cancel()
+		for _, update := range updates {
+			select {
+			case feed <- update:
+			case <-returned:
+				return
+			}
+		}
+	}()
+
+	return feed
+}
+
+func addressUpdateAnnouncingAnAddedAddress(t *testing.T, link netlink.Link, address string) netlink.AddrUpdate {
+	t.Helper()
+
+	return netlink.AddrUpdate{LinkAddress: *mustAddress(t, address).IPNet, LinkIndex: link.Attrs().Index, NewAddr: true}
 }
 
 func linkUpdateAnnouncingTheLinkCameUp(link netlink.Link) netlink.LinkUpdate {
@@ -588,6 +618,25 @@ func TestStaticReconcilerWaitsForTheNextUpWhileTheLinkStaysDown(t *testing.T) {
 	assertRoute(t, link, reconcilerConfiguredRoute, true)
 }
 
+func TestStaticReconcilerWaitsForTheNextUpAfterAnAddressArrivesOnADownLink(t *testing.T) {
+	enterPrivateRuntime(t)
+	link := addUpLink(t, "wan-test")
+	value, record := installTheConfiguredRouteOnTheReconcilerUplink(t, link)
+	setLinkDownAndAssertTheConfiguredRouteIsGone(t, link)
+
+	if err := reconcileAddressUpdatesOnTheLockedTestThread(t, value, link, record, addressUpdateAnnouncingAnAddedAddress(t, link, reconcilerFirmwareAddress)); err != nil {
+		t.Fatalf("reconciler of an address added to a down link: %v", err)
+	}
+	assertRoute(t, link, reconcilerConfiguredRoute, false)
+	if err := netlink.LinkSetUp(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileLinkUpdatesOnTheLockedTestThread(t, value, link, record, linkUpdateAnnouncingTheLinkCameUp(link)); err != nil {
+		t.Fatal(err)
+	}
+	assertRoute(t, link, reconcilerConfiguredRoute, true)
+}
+
 func TestStaticReconcilerOfAReleasedRecordStopsItsNetlinkReadersAfterALinkFlap(t *testing.T) {
 	enterPrivateRuntime(t)
 	link := addUpLink(t, "wan-test")
@@ -645,11 +694,11 @@ func waitAddresses(t *testing.T, link netlink.Link, want []string) {
 func TestStaticRoutesReturnWithTheDHCPLease(t *testing.T) {
 	enterPrivateRuntime(t)
 	uplink := addUpLink(t, "wan-test")
-	configPath, stateDir := dhcpDaemonFixture(t, "192.0.2.60/24")
+	configPath, stateDir := dhcpDaemonFixture(t)
 
 	process := startDaemon(t, configPath, stateDir)
 	waitProxyStarted(t, process)
-	lease := mustAddress(t, "192.0.2.60/24")
+	lease := mustAddress(t, dhcpDaemonFixtureLeaseAddress)
 	assertRoute(t, uplink, "198.51.100.0/24", true)
 	if err := netlink.AddrDel(uplink, lease); err != nil {
 		t.Fatal(err)
@@ -658,14 +707,187 @@ func TestStaticRoutesReturnWithTheDHCPLease(t *testing.T) {
 	if err := netlink.AddrAdd(uplink, lease); err != nil {
 		t.Fatal(err)
 	}
-	waitRoute(t, uplink, "198.51.100.0/24")
+	waitForTheConfiguredRoute(t, uplink)
 	stopStaticDaemon(t, process)
 }
 
+func TestStaticRoutesReturnAfterTheUplinkGoesDownAndUpBeforeTheDHCPLease(t *testing.T) {
+	for name, flapTheLinkAndReleaseTheLease := range map[string]func(t *testing.T, uplink netlink.Link, releaseTheLease func()){
+		"the link comes up before the client adds its address": func(t *testing.T, uplink netlink.Link, releaseTheLease func()) {
+			t.Helper()
+			setLinkDownAndAssertTheConfiguredRouteIsGone(t, uplink)
+			if err := netlink.LinkSetUp(uplink); err != nil {
+				t.Fatal(err)
+			}
+			releaseTheLease()
+		},
+		"the client adds its address while the link is down": func(t *testing.T, uplink netlink.Link, releaseTheLease func()) {
+			t.Helper()
+			setLinkDownAndAssertTheConfiguredRouteIsGone(t, uplink)
+			releaseTheLease()
+			waitAddresses(t, uplink, []string{dhcpDaemonFixtureLeaseAddress})
+			if err := netlink.LinkSetUp(uplink); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			enterPrivateRuntime(t)
+			uplink := addUpLink(t, "wan-test")
+			configPath, stateDir, releaseTheLease := dhcpDaemonFixtureThatHoldsTheLeaseUntilReleased(t)
+
+			process := startDaemon(t, configPath, stateDir)
+			waitAcquiring(t, process, "wan-test")
+			assertRoute(t, uplink, reconcilerConfiguredRoute, true)
+			flapTheLinkAndReleaseTheLease(t, uplink, releaseTheLease)
+			waitProxyStarted(t, process)
+			waitForTheConfiguredRoute(t, uplink)
+
+			stopStaticDaemon(t, process)
+			assertRoute(t, uplink, reconcilerConfiguredRoute, false)
+		})
+	}
+}
+
+const (
+	dhcpConnectionHelperMarker            = "process-dhcp-connection"
+	dhcpConnectionFailure                 = "UDM_IPTV_TEST_DHCP_CONNECTION_FAILURE"
+	dhcpConnectionResult                  = "DHCP_CONNECTION_RESULT "
+	dhcpConnectionReadersStopped          = "the reconciler stopped its netlink readers"
+	dhcpConnectionFailureClientExits      = "the DHCP client exits before its lease"
+	dhcpConnectionFailureLeaseWatchRefuse = "the lease watch subscription is refused"
+)
+
+var errTheTestRefusedTheLeaseWatchSubscription = errors.New("the test refused the lease watch subscription")
+
+func TestDHCPConnectionHelper(t *testing.T) {
+	if os.Args[len(os.Args)-1] != dhcpConnectionHelperMarker {
+		return
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "%s%s\n", dhcpConnectionResult, startADHCPConnectionThatFailsAndCountItsNetlinkReaders(t, os.Getenv(dhcpConnectionFailure)))
+	os.Exit(0)
+}
+
+func startADHCPConnectionThatFailsAndCountItsNetlinkReaders(t *testing.T, failure string) string {
+	t.Helper()
+	value, addressing, claimed := claimTheNetworkOfTheDHCPConnectionHelper(t)
+	subscribers := dhcpConnectionSubscribers{staticNetwork: kernelStaticNetworkSubscribers(), leaseAddresses: netlink.AddrSubscribeWithOptions}
+	want := errProcessExited
+	if failure == dhcpConnectionFailureLeaseWatchRefuse {
+		subscribers.leaseAddresses = func(chan<- netlink.AddrUpdate, <-chan struct{}, netlink.AddrSubscribeOptions) error {
+			return errTheTestRefusedTheLeaseWatchSubscription
+		}
+		want = errTheTestRefusedTheLeaseWatchSubscription
+	}
+	addressReaders, linkReaders := countNetlinkAddressReaderGoroutines(), countNetlinkReaderGoroutines("linkSubscribeAt")
+	application := &Daemon{StateDir: os.Getenv("UDM_IPTV_STATE_DIR"), Out: os.Stderr, Err: os.Stderr}
+	dhcp, _, err := application.startDHCPConnectionThrough(t.Context(), subscribers, value, addressing, claimed)
+	if stopErr := dhcp.stop(); stopErr != nil {
+		return fmt.Sprintf("stop the DHCP client: %v", stopErr)
+	}
+	if !errors.Is(err, want) {
+		return fmt.Sprintf("DHCP connection start returned %v, want %v", err, want)
+	}
+
+	return waitForTheNetlinkReaderCounts(addressReaders, linkReaders)
+}
+
+func claimTheNetworkOfTheDHCPConnectionHelper(t *testing.T) (config.Config, config.Addressing, claimedNetwork) {
+	t.Helper()
+	value, err := config.Load(os.Getenv("UDM_IPTV_CONFIG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addressing, err := value.WAN.Addressing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := netlink.LinkByName(network.Target(value))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := loadStaticRecord(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(runtimeDir, filemode.PrivateDir); err != nil {
+		t.Fatal(err)
+	}
+
+	return value, addressing, claimedNetwork{link: link, owner: Owner{Token: "dhcp-connection-test"}, static: record}
+}
+
+func waitForTheNetlinkReaderCounts(addressReaders, linkReaders int) string {
+	deadline := time.Now().Add(daemonWait)
+	for countNetlinkAddressReaderGoroutines() != addressReaders || countNetlinkReaderGoroutines("linkSubscribeAt") != linkReaders {
+		if time.Now().After(deadline) {
+			return fmt.Sprintf("netlink readers outlived the failed DHCP connection start: %d address, %d link, want %d and %d",
+				countNetlinkAddressReaderGoroutines(), countNetlinkReaderGoroutines("linkSubscribeAt"), addressReaders, linkReaders)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	return dhcpConnectionReadersStopped
+}
+
+func TestDHCPConnectionStopsTheStaticRouteReconcilerWhenItsStartFails(t *testing.T) {
+	for _, failure := range []string{dhcpConnectionFailureClientExits, dhcpConnectionFailureLeaseWatchRefuse} {
+		t.Run(failure, func(t *testing.T) {
+			enterPrivateRuntime(t)
+			addUpLink(t, "wan-test")
+			configPath, stateDir := dhcpDaemonFixture(t)
+			if failure == dhcpConnectionFailureClientExits {
+				if err := atomicfile.Write(filepath.Join(stateDir, "stand-ins", "udhcpc"), []byte("#!/bin/sh\nexit 1\n"), filemode.PrivateExecutable); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDHCPConnectionHelper$", "--", dhcpConnectionHelperMarker)
+			command.Env = append(os.Environ(), "UDM_IPTV_CONFIG="+configPath, "UDM_IPTV_STATE_DIR="+stateDir, dhcpConnectionFailure+"="+failure)
+			output, err := command.CombinedOutput()
+			for line := range strings.Lines(string(output)) {
+				if result, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), dhcpConnectionResult); ok {
+					if result != dhcpConnectionReadersStopped {
+						t.Fatalf("%s\n%s", result, output)
+					}
+
+					return
+				}
+			}
+			t.Fatalf("DHCP connection helper reported no result (%v)\n%s", err, output)
+		})
+	}
+}
+
+func setLinkDownAndAssertTheConfiguredRouteIsGone(t *testing.T, link netlink.Link) {
+	t.Helper()
+	if err := netlink.LinkSetDown(link); err != nil {
+		t.Fatal(err)
+	}
+	assertRoute(t, link, reconcilerConfiguredRoute, false)
+}
+
+func dhcpDaemonFixtureThatHoldsTheLeaseUntilReleased(t *testing.T) (string, string, func()) {
+	t.Helper()
+	release := filepath.Join(t.TempDir(), "release-the-lease")
+	configPath, stateDir := dhcpDaemonFixtureWithAShellStepBeforeTheLease(t, fmt.Sprintf("while [ ! -e %s ]; do sleep 0.02; done", release))
+
+	return configPath, stateDir, func() {
+		if err := atomicfile.Write(release, []byte{}, filemode.PrivateFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // dhcpDaemonFixture configures DHCP on the untagged uplink wan-test with one
-// configured route. Its udhcpc stand-in puts address on the uplink and writes
-// the lease file the DHCP hook would write.
-func dhcpDaemonFixture(t *testing.T, address string) (string, string) {
+// configured route. Its udhcpc stand-in puts dhcpDaemonFixtureLeaseAddress on
+// the uplink and writes the lease file the DHCP hook would write.
+func dhcpDaemonFixture(t *testing.T) (string, string) {
+	t.Helper()
+
+	return dhcpDaemonFixtureWithAShellStepBeforeTheLease(t, "")
+}
+
+func dhcpDaemonFixtureWithAShellStepBeforeTheLease(t *testing.T, stepBeforeTheLease string) (string, string) {
 	t.Helper()
 	configPath, stateDir, _ := daemonFixture(t)
 	value, err := config.Load(configPath)
@@ -678,7 +900,7 @@ func dhcpDaemonFixture(t *testing.T, address string) (string, string) {
 		t.Fatal(err)
 	}
 	target := network.Target(value)
-	managed := mustAddress(t, address)
+	managed := mustAddress(t, dhcpDaemonFixtureLeaseAddress)
 	data, err := json.Marshal(LeaseState{Owner: "OWNER", Applied: true, Lease: network.Lease{Action: "bound", Interface: target, ManagedAddresses: []netlink.Addr{*managed}}})
 	if err != nil {
 		t.Fatal(err)
@@ -687,7 +909,7 @@ func dhcpDaemonFixture(t *testing.T, address string) (string, string) {
 	if err := atomicfile.Write(template, data, filemode.PrivateFile); err != nil {
 		t.Fatal(err)
 	}
-	udhcpc := fmt.Sprintf("#!/bin/sh\nip addr add %s dev %s\nsed \"s/OWNER/$%s/\" %s > %s\nexec sleep 60\n", address, target, OwnerEnvironment, template, leaseStatePath)
+	udhcpc := fmt.Sprintf("#!/bin/sh\necho %s\n%s\nip addr add %s dev %s\nsed \"s/OWNER/$%s/\" %s > %s\nexec sleep 60\n", daemonAcquiring, stepBeforeTheLease, dhcpDaemonFixtureLeaseAddress, target, OwnerEnvironment, template, leaseStatePath)
 	for name, script := range map[string]string{
 		"udhcpc":              udhcpc,
 		config.ProxyImproxy:   "#!/bin/sh\nexec sleep 60\n",
@@ -836,16 +1058,16 @@ func assertRoute(t *testing.T, link netlink.Link, destination string, want bool)
 	}
 }
 
-func waitRoute(t *testing.T, link netlink.Link, destination string) {
+func waitForTheConfiguredRoute(t *testing.T, link netlink.Link) {
 	t.Helper()
 	deadline := time.Now().Add(daemonWait)
 	for time.Now().Before(deadline) {
-		if hasRoute(t, link, destination) {
+		if hasRoute(t, link, reconcilerConfiguredRoute) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("route %s did not return to %s", destination, link.Attrs().Name)
+	t.Fatalf("route %s did not return to %s", reconcilerConfiguredRoute, link.Attrs().Name)
 }
 
 func assertOwnedBy(t *testing.T, process *daemonProcess, created netlink.Link) Owner {

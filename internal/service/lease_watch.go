@@ -31,11 +31,11 @@ var (
 // dhcpRecoveryTimeout, link carries none of the hook's addresses in
 // lease.json, lacks a route of that lease, or lease.json says the hook failed
 // to apply the last lease.
-func watchLeaseAddress(ctx context.Context, link netlink.Link) (<-chan error, error) {
+func watchLeaseAddress(ctx context.Context, subscribe netlinkAddressSubscriber, link netlink.Link) (<-chan error, error) {
 	remaining := leaseAddressesOnTheKernelLink(leaseStatePath, link)
 	watch := &leaseAddressWatch{linkIndex: link.Attrs().Index, remaining: remaining, timeout: dhcpRecoveryTimeout, poll: leaseRecordPoll}
 
-	return subscribeToNetlinkAddressChanges(ctx, func(updates <-chan netlink.AddrUpdate, failures chan<- error) {
+	return subscribeToAddressChangesThrough(ctx, subscribe, func(updates <-chan netlink.AddrUpdate, failures chan<- error) {
 		watch.check()
 		watch.run(ctx, updates, failures)
 	})

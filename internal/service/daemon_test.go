@@ -207,6 +207,64 @@ func TestStaticReconcilerRefusedAddressSubscriptionOpensNoLinkReader(t *testing.
 	}
 }
 
+func TestDHCPConnectionStartsNoStaticRouteReconcilerWithoutConfiguredRoutes(t *testing.T) {
+	t.Parallel()
+	subscribed := false
+	subscribers := staticNetworkSubscribers{
+		addresses: func(chan<- netlink.AddrUpdate, <-chan struct{}, netlink.AddrSubscribeOptions) error {
+			subscribed = true
+
+			return nil
+		},
+		links: func(chan<- netlink.LinkUpdate, <-chan struct{}, netlink.LinkSubscribeOptions) error {
+			subscribed = true
+
+			return nil
+		},
+	}
+	failures, stop, err := (&Daemon{StateDir: t.TempDir()}).startTheStaticRouteReconcilerOfADHCPConnection(t.Context(), subscribers, config.Config{}, config.Addressing{}, claimedNetwork{})
+	if err != nil || failures != nil || subscribed {
+		t.Fatalf("reconciler without configured routes = (%v, %v), subscribed %t", failures, err, subscribed)
+	}
+	stop()
+}
+
+func TestDHCPConnectionStaticRouteReconcilerReportsARefusedSubscription(t *testing.T) {
+	t.Parallel()
+	value := config.Config{WAN: config.WAN{StaticRoutes: []string{"198.51.100.0/24"}}}
+	subscribers := staticNetworkSubscribers{
+		addresses: func(chan<- netlink.AddrUpdate, <-chan struct{}, netlink.AddrSubscribeOptions) error {
+			return errInjectedAddressSubscription
+		},
+	}
+	failures, stop, err := (&Daemon{StateDir: t.TempDir()}).startTheStaticRouteReconcilerOfADHCPConnection(t.Context(), subscribers, value, config.Addressing{}, claimedNetwork{})
+	if !errors.Is(err, errInjectedAddressSubscription) || failures != nil || stop != nil {
+		t.Fatalf("reconciler = (%v, stop set %t, %v), want (nil, false, %v)", failures, stop != nil, err, errInjectedAddressSubscription)
+	}
+}
+
+func TestDHCPConnectionStaticRouteReconcilerStopsItsReadersWhileTheRunGoesOn(t *testing.T) {
+	t.Parallel()
+	value := config.Config{WAN: config.WAN{StaticRoutes: []string{"198.51.100.0/24"}}}
+	addressReaderExited, linkReaderExited := make(chan struct{}), make(chan struct{})
+	subscribers := staticNetworkSubscribers{
+		addresses: readerShapedLikeNetlinkV131(4*addressUpdateBuffer, addressReaderExited),
+		links:     linkReaderShapedLikeNetlinkV131(syntheticLinkUpdate(unix.RTM_NEWLINK, 9, net.FlagUp), 4*linkUpdateBuffer, linkReaderExited),
+	}
+	failures, stop, err := (&Daemon{StateDir: t.TempDir()}).startTheStaticRouteReconcilerOfADHCPConnection(t.Context(), subscribers, value, config.Addressing{}, claimedNetwork{link: &netlink.Dummy{Index: 8}})
+	if err != nil || failures == nil {
+		t.Fatalf("reconciler = (%v, %v)", failures, err)
+	}
+	stop()
+	for name, reader := range map[string]<-chan struct{}{"address": addressReaderExited, "link": linkReaderExited} {
+		select {
+		case <-reader:
+		case <-time.After(time.Second):
+			t.Fatalf("the netlink %s reader outlived the stopped reconciler", name)
+		}
+	}
+}
+
 var (
 	errInjectedAddressSubscription = errors.New("netlink socket refused")
 	errInjectedAddressReceive      = errors.New("receive failed: injected")

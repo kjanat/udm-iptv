@@ -515,6 +515,17 @@ func (application *Daemon) startConnection(ctx context.Context, value config.Con
 }
 
 func (application *Daemon) startDHCPConnection(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (*managedProcess, <-chan error, error) {
+	subscribers := dhcpConnectionSubscribers{staticNetwork: kernelStaticNetworkSubscribers(), leaseAddresses: netlink.AddrSubscribeWithOptions}
+
+	return application.startDHCPConnectionThrough(ctx, subscribers, value, addressing, claimed)
+}
+
+type dhcpConnectionSubscribers struct {
+	staticNetwork  staticNetworkSubscribers
+	leaseAddresses netlinkAddressSubscriber
+}
+
+func (application *Daemon) startDHCPConnectionThrough(ctx context.Context, subscribers dhcpConnectionSubscribers, value config.Config, addressing config.Addressing, claimed claimedNetwork) (*managedProcess, <-chan error, error) {
 	_, _ = sdnotify.SdNotify(false, "STATUS=Waiting for the IPTV DHCP lease")
 	if err := network.ResetLease(claimed.link); err != nil {
 		return nil, nil, fmt.Errorf("reset previous DHCP lease: %w", err)
@@ -528,23 +539,42 @@ func (application *Daemon) startDHCPConnection(ctx context.Context, value config
 	if err := ownRoutes(); err != nil {
 		return nil, nil, err
 	}
+	routes, stopTheStaticRouteReconciler, err := application.startTheStaticRouteReconcilerOfADHCPConnection(ctx, subscribers.staticNetwork, value, addressing, claimed)
+	if err != nil {
+		return nil, nil, err
+	}
 	dhcp, err := application.startDHCP(ctx, value, claimed.owner.Token)
 	if err != nil {
+		stopTheStaticRouteReconciler()
+
 		return dhcp, nil, err
 	}
-	lost, err := watchLeaseAddress(ctx, claimed.link)
+	lost, err := watchLeaseAddress(ctx, subscribers.leaseAddresses, claimed.link)
 	if err != nil {
+		stopTheStaticRouteReconciler()
+
 		return dhcp, nil, fmt.Errorf("watch the IPTV DHCP address: %w", err)
 	}
 	if len(value.WAN.StaticRoutes) == 0 {
 		return dhcp, lost, nil
 	}
-	routes, err := application.startStaticReconciler(ctx, value, addressing, claimed)
-	if err != nil {
-		return dhcp, lost, err
-	}
 
 	return dhcp, firstFailure(ctx, lost, routes), nil
+}
+
+func (application *Daemon) startTheStaticRouteReconcilerOfADHCPConnection(ctx context.Context, subscribers staticNetworkSubscribers, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, func(), error) {
+	if len(value.WAN.StaticRoutes) == 0 {
+		return nil, func() {}, nil
+	}
+	reconcilerContext, stopTheReconciler := context.WithCancel(ctx)
+	failures, err := application.startStaticReconcilerThrough(reconcilerContext, subscribers, value, addressing, claimed)
+	if err != nil {
+		stopTheReconciler()
+
+		return nil, nil, err
+	}
+
+	return failures, stopTheReconciler, nil
 }
 
 // firstFailure forwards the first failure that either channel reports.
@@ -587,9 +617,11 @@ func (application *Daemon) firstStart(name string) (bool, func() error) {
 }
 
 func (application *Daemon) startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
-	subscribers := staticNetworkSubscribers{addresses: netlink.AddrSubscribeWithOptions, links: netlink.LinkSubscribeWithOptions}
+	return application.startStaticReconcilerThrough(ctx, kernelStaticNetworkSubscribers(), value, addressing, claimed)
+}
 
-	return application.startStaticReconcilerThrough(ctx, subscribers, value, addressing, claimed)
+func kernelStaticNetworkSubscribers() staticNetworkSubscribers {
+	return staticNetworkSubscribers{addresses: netlink.AddrSubscribeWithOptions, links: netlink.LinkSubscribeWithOptions}
 }
 
 type staticNetworkSubscribers struct {
@@ -628,10 +660,6 @@ type netlinkAddressSubscriber func(updates chan<- netlink.AddrUpdate, done <-cha
 type netlinkLinkSubscriber func(updates chan<- netlink.LinkUpdate, done <-chan struct{}, options netlink.LinkSubscribeOptions) error
 
 type netlinkAddressChangeConsumer func(updates <-chan netlink.AddrUpdate, failures chan<- error)
-
-func subscribeToNetlinkAddressChanges(ctx context.Context, consume netlinkAddressChangeConsumer) (<-chan error, error) {
-	return subscribeToAddressChangesThrough(ctx, netlink.AddrSubscribeWithOptions, consume)
-}
 
 func subscribeToAddressChangesThrough(ctx context.Context, subscribe netlinkAddressSubscriber, consume netlinkAddressChangeConsumer) (<-chan error, error) {
 	failures := make(chan error, 1)
@@ -777,7 +805,7 @@ func staticReapplication(value config.Config, addressing config.Addressing, link
 		}
 	case addressAdded(index, update) && len(value.WAN.StaticRoutes) > 0:
 		return func(ownership *network.StaticOwnership) error {
-			return network.ApplyStaticRoutes(value, link, adopt, ownership)
+			return reinstallTheConfiguredRoutesUnlessTheLinkIsDown(value, link, adopt, ownership, "an IPv4 address was added to "+link.Attrs().Name)
 		}
 	default:
 		return nil
@@ -794,13 +822,17 @@ func staticRouteReapplicationAfterTheLinkComesUp(value config.Config, link netli
 	}
 
 	return func(ownership *network.StaticOwnership) error {
-		// The kernel refuses a route on a link that went down again with ENETDOWN and announces the next up.
-		if err := network.ApplyStaticRoutes(value, link, adopt, ownership); err != nil && !errors.Is(err, unix.ENETDOWN) {
-			return fmt.Errorf("reinstall the configured routes after %s came up: %w", link.Attrs().Name, err)
-		}
-
-		return nil
+		return reinstallTheConfiguredRoutesUnlessTheLinkIsDown(value, link, adopt, ownership, link.Attrs().Name+" came up")
 	}
+}
+
+// The kernel refuses a route on a down link with ENETDOWN and announces the next up.
+func reinstallTheConfiguredRoutesUnlessTheLinkIsDown(value config.Config, link netlink.Link, adopt bool, ownership *network.StaticOwnership, event string) error {
+	if err := network.ApplyStaticRoutes(value, link, adopt, ownership); err != nil && !errors.Is(err, unix.ENETDOWN) {
+		return fmt.Errorf("reinstall the configured routes after %s: %w", event, err)
+	}
+
+	return nil
 }
 
 // Linux deletes a link's IPv4 routes when the link goes administratively down

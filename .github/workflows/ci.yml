@@ -57,9 +57,10 @@ jobs:
             }
           - { package: service, test: "TestSecondDaemonCannotTakeTheIPTVNetwork", privileged: true }
           - { package: service, test: "TestLeaseWatchFindsTheLeaseRouteTheKernelLinkLostWhileTheAddressStayed", privileged: true }
+          - { package: service, test: "TestDHCPConnectionStopsTheStaticRouteReconcilerWhenItsStartFails", privileged: true }
           - {
               package: service,
-              test: "TestStatic(RunReleasesOnlyWhatItAdded|RunTakesOverTheAddressOfAnEarlierBuild|RunOnItsOwnVLANRetiresStrayAddressesAndStops|RoutesReturnWithTheUplinkAddress|RoutesReturnWithTheDHCPLease|ReconcilerAdoptsUnmarkedRoutesBeforeTheFirstStartWritesItsMarker|ReconcilerRefusesUnmarkedRoutesAfterTheFirstStartWroteItsMarker|ReconcilerStopsItsNetlinkAddressReaderAfterTheRecordIsReleased|RoutesReturnAfterTheUplinkGoesDownAndUp|RunStopsWhileTheUplinkIsDown|ReconcilerLeavesTheInstalledRouteWhenTheLinkComesUp|ReconcilerReportsARefusedRouteWhenTheLinkComesUp|ReconcilerWaitsForTheNextUpWhileTheLinkStaysDown|ReconcilerOfAReleasedRecordStopsItsNetlinkReadersAfterALinkFlap)",
+              test: "TestStatic(RunReleasesOnlyWhatItAdded|RunTakesOverTheAddressOfAnEarlierBuild|RunOnItsOwnVLANRetiresStrayAddressesAndStops|RoutesReturnWithTheUplinkAddress|RoutesReturnWithTheDHCPLease|ReconcilerAdoptsUnmarkedRoutesBeforeTheFirstStartWritesItsMarker|ReconcilerRefusesUnmarkedRoutesAfterTheFirstStartWroteItsMarker|ReconcilerStopsItsNetlinkAddressReaderAfterTheRecordIsReleased|RoutesReturnAfterTheUplinkGoesDownAndUp|RunStopsWhileTheUplinkIsDown|ReconcilerLeavesTheInstalledRouteWhenTheLinkComesUp|ReconcilerReportsARefusedRouteWhenTheLinkComesUp|ReconcilerWaitsForTheNextUpWhileTheLinkStaysDown|ReconcilerOfAReleasedRecordStopsItsNetlinkReadersAfterALinkFlap|RoutesReturnAfterTheUplinkGoesDownAndUpBeforeTheDHCPLease|ReconcilerWaitsForTheNextUpAfterAnAddressArrivesOnADownLink)",
               privileged: true,
             }
           - {
