@@ -28,8 +28,7 @@ const (
 	// LimitedBroadcast is 255.255.255.255.
 	LimitedBroadcast
 	// OtherSpecialPurposeNotGloballyReachable is every other registry block
-	// marked not globally reachable: documentation, benchmarking, reserved,
-	// protocol assignments, translation and discard prefixes.
+	// marked not globally reachable.
 	OtherSpecialPurposeNotGloballyReachable
 )
 
