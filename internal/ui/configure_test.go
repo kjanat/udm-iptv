@@ -60,13 +60,13 @@ func TestProviderChoiceKeepsAnsweredSettings(t *testing.T) {
 	}
 }
 
-// Every settings field key a caller can answer is either kept across a
-// provider choice or derived by Catalog.Apply.
+// Every settings field key a caller can answer survives a provider choice
+// through answeredSettings or Catalog.Apply.
 func TestEveryAnswerableSettingSurvivesAProviderChoice(t *testing.T) {
 	t.Parallel()
-	derived := []string{"profile", "wan-port", "lan", "telemetry"}
+	preservedOrDerivedByApply := []string{"profile", "wan-port", "lan", "telemetry", "vlan-interface", "vlan-mac", "proxy", "igmp", "mld", "quickleave", "debug"}
 	for _, key := range FieldKeys() {
-		if _, kept := answeredSettings[key]; !kept && !slices.Contains(derived, key) {
+		if _, kept := answeredSettings[key]; !kept && !slices.Contains(preservedOrDerivedByApply, key) {
 			t.Errorf("answerable key %q is lost when a provider is chosen", key)
 		}
 	}
@@ -177,6 +177,51 @@ func TestConfigureProfileSwitch(t *testing.T) {
 			t.Fatal("cancel modified input")
 		}
 	})
+}
+
+func TestProfileSwitchKeepsSiteSettingsAndTheReviewNamesTheReplacedVLAN(t *testing.T) {
+	value, _, catalog := twoProfileCatalog(t)
+	value.WAN.VLAN = 100
+	value.WAN.VLANMAC = "02:00:5e:10:00:01"
+	value.WAN.StaticRoutes = []string{"198.51.100.0/24"}
+	value.Proxy.QuickLeave, value.Proxy.Debug, value.Proxy.MLDVersion = true, true, config.MaxMLDVersion
+	before := clone(value)
+	calls, review := 0, ""
+	err := Configure(context.Background(), &value, catalog, func(_ context.Context, wizard *Wizard) error {
+		calls++
+		switch calls {
+		case 2:
+			pickNextProvider(t, wizard)
+		case 4:
+			wizard.Form.Init()
+			wizard.Form.Update(tea.WindowSizeMsg{Width: 180, Height: 45})
+			review = strings.Join(strings.Fields(ansiSequence.ReplaceAllString(wizard.Form.View(), "")), " ")
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, "profile", value.Profile, "tweak")
+	if value.WAN.VLANMAC != before.WAN.VLANMAC || !slices.Equal(value.WAN.StaticRoutes, before.WAN.StaticRoutes) || value.Proxy.QuickLeave != before.Proxy.QuickLeave || value.Proxy.Debug != before.Proxy.Debug || value.Proxy.MLDVersion != before.Proxy.MLDVersion {
+		t.Fatalf("the provider choice dropped site settings: %+v", value)
+	}
+	if notice := "Profile tweak changes the VLAN ID from 100 to 4."; !strings.Contains(review, notice) {
+		t.Fatalf("review %q lacks %q", review, notice)
+	}
+}
+
+func TestReviewNamesNoReplacedSettingWhenTheProfileStaysTheSame(t *testing.T) {
+	t.Parallel()
+	before := configtest.KPN()
+	before.WAN.VLAN = 100
+	draft := clone(before)
+	draft.WAN.VLAN = config.DefaultKPNVLAN
+	session := &configureSession{catalog: config.DefaultCatalog(), draft: &draft, configurationBeforeTheWizard: before}
+	if replaced := session.settingsReplacedByProfile(); replaced != nil {
+		t.Fatalf("an edit on the same profile was reported as replaced by it: %+v", replaced)
+	}
 }
 
 func TestConfigurationPagesFollowAnswers(t *testing.T) {

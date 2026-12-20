@@ -405,8 +405,14 @@ func (application *Application) draft(command *cobra.Command, flags *configureFl
 		return configurationDraft{}, err
 	}
 	value = startingPoint(command, value, fresh, flags.seed)
+	beforeTheFlags := value.Clone()
 	if err := flags.apply(command, &value); err != nil {
 		return configurationDraft{}, err
+	}
+	for _, replaced := range config.DefaultCatalog().SettingsReplacedByProfile(flags.profile, beforeTheFlags, value) {
+		if err := writef(application.Err, "%s\n", replaced); err != nil {
+			return configurationDraft{}, err
+		}
 	}
 
 	return configurationDraft{value: value, fresh: fresh, configurationFileBeforeDraftWasLoaded: configurationFileBeforeDraftWasLoaded}, nil

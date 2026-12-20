@@ -225,22 +225,15 @@ func chooseProfile(ctx context.Context, catalog config.Catalog, run RunForm, cho
 const fieldVLAN = "vlan"
 
 // answeredSettings copies each answerable setting that a profile replaces.
-// Catalog.Apply derives the WAN port and keeps the LAN list itself.
+// Catalog.Apply derives the WAN port and copies the site settings itself.
 var answeredSettings = map[string]func(to, from *config.Config){
 	fieldVLAN:        func(to, from *config.Config) { to.WAN.VLAN = from.WAN.VLAN },
-	"vlan-interface": func(to, from *config.Config) { to.WAN.VLANInterface = from.WAN.VLANInterface },
-	"vlan-mac":       func(to, from *config.Config) { to.WAN.VLANMAC = from.WAN.VLANMAC },
 	"dhcp":           func(to, from *config.Config) { to.WAN.DHCP = from.WAN.DHCP },
 	"dhcp-options":   func(to, from *config.Config) { to.WAN.DHCPOptions = slices.Clone(from.WAN.DHCPOptions) },
 	"static-address": func(to, from *config.Config) { to.WAN.StaticAddress = from.WAN.StaticAddress },
 	"dhcp-routes":    func(to, from *config.Config) { to.WAN.DHCPRoutes = from.WAN.DHCPRoutes },
 	"nat":            func(to, from *config.Config) { to.WAN.NATDestinations = slices.Clone(from.WAN.NATDestinations) },
 	"proxy-sources":  func(to, from *config.Config) { to.Proxy.SourceRanges = slices.Clone(from.Proxy.SourceRanges) },
-	"proxy":          func(to, from *config.Config) { to.Proxy.Program = from.Proxy.Program },
-	"igmp":           func(to, from *config.Config) { to.Proxy.IGMPVersion = from.Proxy.IGMPVersion },
-	"mld":            func(to, from *config.Config) { to.Proxy.MLDVersion = from.Proxy.MLDVersion },
-	"quickleave":     func(to, from *config.Config) { to.Proxy.QuickLeave = from.Proxy.QuickLeave },
-	"debug":          func(to, from *config.Config) { to.Proxy.Debug = from.Proxy.Debug },
 }
 
 // applyProfile replaces the draft with the chosen profile's settings. It keeps
@@ -307,10 +300,10 @@ func settingsForm(catalog config.Catalog, value *config.Config, ports []Port, as
 	return wizardForm(groups...).steps(asked, 1), apply
 }
 
-func reviewForm(value config.Config, before int, accepted *bool) *Wizard {
+func reviewForm(value config.Config, replacedByProfile []config.SettingReplacedByProfile, before int, accepted *bool) *Wizard {
 	return wizardForm(newPage(
 		huh.NewConfirm().Key("accept").Title("Use these settings?").
-			Description(reviewSummary(value)).
+			Description(reviewSummary(value, replacedByProfile)).
 			Affirmative("Continue").Negative("Cancel").Value(accepted),
 	)).steps(before, 0)
 }
@@ -328,17 +321,18 @@ const (
 )
 
 type configureSession struct {
-	proxies    []proxyinventory.Inventory
-	catalog    config.Catalog
-	run        RunForm
-	draft      *config.Config
-	apply      func() error
-	settings   *Wizard
-	ports      []Port
-	suggestion string
-	answered   Answered
-	chosen     selection
-	discover   Discover
+	proxies                      []proxyinventory.Inventory
+	catalog                      config.Catalog
+	run                          RunForm
+	draft                        *config.Config
+	configurationBeforeTheWizard config.Config
+	apply                        func() error
+	settings                     *Wizard
+	ports                        []Port
+	suggestion                   string
+	answered                     Answered
+	chosen                       selection
+	discover                     Discover
 
 	reportingQuestionAsked bool
 	remaining              int
@@ -376,18 +370,19 @@ func configure(ctx context.Context, value *config.Config, catalog config.Catalog
 	fresh := discover != nil
 	estimate, _ := settingsForm(catalog, &draft, ports, 0, !fresh, answered, proxies...)
 	session := &configureSession{
-		catalog:    catalog,
-		proxies:    proxies,
-		run:        run,
-		draft:      &draft,
-		ports:      ports,
-		suggestion: suggestion,
-		answered:   answered,
-		chosen:     startingSelection(catalog, draft.Profile, suggestion),
-		discover:   discover,
-		remaining:  estimate.visibleFields() + reviewQuestions,
-		accepted:   true,
-		fresh:      fresh,
+		catalog:                      catalog,
+		proxies:                      proxies,
+		run:                          run,
+		draft:                        &draft,
+		configurationBeforeTheWizard: clone(*value),
+		ports:                        ports,
+		suggestion:                   suggestion,
+		answered:                     answered,
+		chosen:                       startingSelection(catalog, draft.Profile, suggestion),
+		discover:                     discover,
+		remaining:                    estimate.visibleFields() + reviewQuestions,
+		accepted:                     true,
+		fresh:                        fresh,
 
 		reportingQuestionAsked: !fresh && !answered.has("telemetry"),
 	}
@@ -511,7 +506,7 @@ func (session *configureSession) editSettings(ctx context.Context) (wizardStage,
 }
 
 func (session *configureSession) confirmSettings(ctx context.Context) (wizardStage, error) {
-	err := session.run(ctx, reviewForm(*session.draft, session.asked+session.settings.visiblePages(), &session.accepted))
+	err := session.run(ctx, reviewForm(*session.draft, session.settingsReplacedByProfile(), session.asked+session.settings.visiblePages(), &session.accepted))
 	if errors.Is(err, ErrBack) {
 		session.settings, session.apply = session.settingsForm()
 
@@ -525,6 +520,14 @@ func (session *configureSession) confirmSettings(ctx context.Context) (wizardSta
 	}
 
 	return stageDone, nil
+}
+
+func (session *configureSession) settingsReplacedByProfile() []config.SettingReplacedByProfile {
+	if session.draft.Profile == session.configurationBeforeTheWizard.Profile {
+		return nil
+	}
+
+	return session.catalog.SettingsReplacedByProfile(session.draft.Profile, session.configurationBeforeTheWizard, *session.draft)
 }
 
 func configurationPages(value *config.Config, ports []Port, note string, fields *formValues) []*page {
@@ -621,8 +624,14 @@ func proxyOptions(mld int) []huh.Option[string] {
 	return options
 }
 
-func reviewSummary(value config.Config) string {
-	return fmt.Sprintf("%s, %s, VLAN %d, %s\nLAN: %s", value.Profile, value.WAN.Interface, value.WAN.VLAN, value.Proxy.Program, strings.Join(value.LAN.Interfaces, ", "))
+func reviewSummary(value config.Config, replacedByProfile []config.SettingReplacedByProfile) string {
+	lines := make([]string, 0, 1+len(replacedByProfile))
+	lines = append(lines, fmt.Sprintf("%s, %s, VLAN %d, %s\nLAN: %s", value.Profile, value.WAN.Interface, value.WAN.VLAN, value.Proxy.Program, strings.Join(value.LAN.Interfaces, ", ")))
+	for _, replaced := range replacedByProfile {
+		lines = append(lines, replaced.String())
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 func telemetryConsent(settings *config.Telemetry) huh.Field {

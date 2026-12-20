@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -380,9 +381,47 @@ func KeepsSettings(id string) bool {
 	return id == ProfileCustom || id == profileLegacy
 }
 
-// Apply returns current re-labelled for "custom" or "legacy", or a fresh copy
-// of the named profile's settings that keeps current's telemetry choice and
-// LAN interfaces. Provider WAN sub-interface templates use the selected port.
+type settingDecidedByTheProviderProfile struct {
+	name                  string
+	copyFromTheProfile    func(to *Config, profile Config)
+	describeForTheNotices func(Config) string
+}
+
+var settingsDecidedByTheProviderProfile = []settingDecidedByTheProviderProfile{
+	{"VLAN ID", func(to *Config, profile Config) { to.WAN.VLAN = profile.WAN.VLAN }, func(value Config) string { return strconv.Itoa(value.WAN.VLAN) }},
+	{"DHCP", func(to *Config, profile Config) { to.WAN.DHCP = profile.WAN.DHCP }, func(value Config) string { return describeSwitch(value.WAN.DHCP) }},
+	{"DHCP options", func(to *Config, profile Config) { to.WAN.DHCPOptions = slices.Clone(profile.WAN.DHCPOptions) }, func(value Config) string { return describeList(value.WAN.DHCPOptions, " ") }},
+	{"DHCP route policy", func(to *Config, profile Config) { to.WAN.DHCPRoutes = profile.WAN.DHCPRoutes }, func(value Config) string { return describeText(string(value.WAN.DHCPRoutes)) }},
+	{"static address", func(to *Config, profile Config) { to.WAN.StaticAddress = profile.WAN.StaticAddress }, func(value Config) string { return describeText(value.WAN.StaticAddress) }},
+	{"NAT destinations", func(to *Config, profile Config) { to.WAN.NATDestinations = slices.Clone(profile.WAN.NATDestinations) }, func(value Config) string { return describeList(value.WAN.NATDestinations, ", ") }},
+	{"multicast sources", func(to *Config, profile Config) { to.Proxy.SourceRanges = slices.Clone(profile.Proxy.SourceRanges) }, func(value Config) string { return describeList(value.Proxy.SourceRanges, ", ") }},
+}
+
+func describeSwitch(enabled bool) string {
+	if enabled {
+		return "on"
+	}
+
+	return "off"
+}
+
+func describeList(values []string, separator string) string {
+	return describeText(strings.Join(values, separator))
+}
+
+func describeText(value string) string {
+	if value == "" {
+		return "none"
+	}
+
+	return value
+}
+
+// Apply only relabels the configuration when KeepsSettings(id) holds. A
+// provider profile replaces the VLAN, the addressing, the DHCP options and
+// route policy, the NAT destinations, the multicast sources and a fixed
+// provider WAN interface. Provider WAN sub-interface templates use the
+// selected port.
 func (catalog Catalog) Apply(id string, current Config) (Config, error) {
 	if KeepsSettings(id) {
 		current.Profile = id
@@ -393,14 +432,69 @@ func (catalog Catalog) Apply(id string, current Config) (Config, error) {
 	if !found {
 		return Config{}, fmt.Errorf("%w %q", errUnknownProfile, id)
 	}
-	value := profile.Config.Clone()
-	value.Telemetry = current.Telemetry
-	value.WAN.Interface = profileWANInterface(value.WAN.Interface, catalog.physicalWAN(current))
-	if len(current.LAN.Interfaces) > 0 {
-		value.LAN.Interfaces = slices.Clone(current.LAN.Interfaces)
+	value := current.Clone()
+	value.Profile = id
+	for _, setting := range settingsDecidedByTheProviderProfile {
+		setting.copyFromTheProfile(&value, profile.Config)
+	}
+	value.WAN.Interface = profileWANInterface(profile.Config.WAN.Interface, catalog.physicalWAN(current))
+	if value.WAN.VLANInterface == "" {
+		value.WAN.VLANInterface = profile.Config.WAN.VLANInterface
+	}
+	if len(value.LAN.Interfaces) == 0 {
+		value.LAN.Interfaces = slices.Clone(profile.Config.LAN.Interfaces)
 	}
 
 	return value, nil
+}
+
+// SettingReplacedByProfile names a setting of the user. A provider profile
+// replaced its value with the profile value.
+type SettingReplacedByProfile struct {
+	Profile         string
+	Setting         string
+	ChosenByTheUser string
+	SetByTheProfile string
+}
+
+// String returns the notice for the CLI and the wizard.
+func (replaced SettingReplacedByProfile) String() string {
+	return fmt.Sprintf("Profile %s changes the %s from %s to %s.", replaced.Profile, replaced.Setting, replaced.ChosenByTheUser, replaced.SetByTheProfile)
+}
+
+// SettingsReplacedByProfile compares before and after and lists each setting
+// where the profile id replaced a value of the user. A value belongs to the
+// user when before has no provider profile or when the value differs from the
+// value of the previous profile.
+func (catalog Catalog) SettingsReplacedByProfile(id string, before, after Config) []SettingReplacedByProfile {
+	profile, found := catalog.Profile(id)
+	if !found {
+		return nil
+	}
+	previousProfile, previousProfileFound := catalog.Profile(before.Profile)
+	var replaced []SettingReplacedByProfile
+	for _, setting := range settingsDecidedByTheProviderProfile {
+		chosen, decided, result := setting.describeForTheNotices(before), setting.describeForTheNotices(profile.Config), setting.describeForTheNotices(after)
+		chosenByTheUser := !previousProfileFound || chosen != setting.describeForTheNotices(previousProfile.Config)
+		if chosenByTheUser && result != chosen && result == decided {
+			replaced = append(replaced, SettingReplacedByProfile{Profile: id, Setting: setting.name, ChosenByTheUser: chosen, SetByTheProfile: decided})
+		}
+	}
+	if catalog.profileReplacedTheWANPortOfTheUser(profile, before, after) {
+		replaced = append(replaced, SettingReplacedByProfile{Profile: id, Setting: "WAN interface", ChosenByTheUser: before.WAN.Interface, SetByTheProfile: profile.Config.WAN.Interface})
+	}
+
+	return replaced
+}
+
+func (catalog Catalog) profileReplacedTheWANPortOfTheUser(profile Profile, before, after Config) bool {
+	template := profile.Config.WAN.Interface
+
+	return profileFixesTheWANInterface(template) && catalog.physicalWAN(before) != "" && before.WAN.Interface != template && after.WAN.Interface == template
+}
+
+func profileFixesTheWANInterface(template string) bool {
+	return template != "" && !strings.HasPrefix(template, "eth8.")
 }
 
 // physicalWAN returns the port under the uplink of previous. For a
@@ -409,7 +503,7 @@ func (catalog Catalog) Apply(id string, current Config) (Config, error) {
 func (catalog Catalog) physicalWAN(previous Config) string {
 	if profile, found := catalog.Profile(previous.Profile); found {
 		template := profile.Config.WAN.Interface
-		if template != "" && !strings.HasPrefix(template, "eth8.") && previous.WAN.Interface == template {
+		if profileFixesTheWANInterface(template) && previous.WAN.Interface == template {
 			return ""
 		}
 	}

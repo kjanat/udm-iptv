@@ -168,6 +168,67 @@ func TestConfigureSetKeepsSavedInterfaces(t *testing.T) {
 	}
 }
 
+var errProfileSwitchNoticeUnwritable = errors.New("notice output closed")
+
+func saveKPNWithSiteSettingsAndAChosenVLAN(t *testing.T, path string) config.Config {
+	t.Helper()
+	current := configtest.KPN()
+	current.WAN.VLAN = 100
+	current.WAN.VLANMAC = "02:00:5e:10:00:01"
+	current.WAN.StaticRoutes = []string{"198.51.100.0/24"}
+	current.Proxy.QuickLeave, current.Proxy.Debug, current.Proxy.MLDVersion = true, true, config.MaxMLDVersion
+	if err := config.Save(path, current); err != nil {
+		t.Fatal(err)
+	}
+
+	return current
+}
+
+func TestConfigureSetProfileKeepsSiteSettingsAndNamesTheReplacedVLAN(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.json")
+	current := saveKPNWithSiteSettingsAndAChosenVLAN(t, path)
+	var output, notices bytes.Buffer
+	application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &notices}
+	command := application.root()
+	command.SetArgs([]string{"configure", "set", "--profile", "vivo"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.WAN.VLANMAC != current.WAN.VLANMAC || !slices.Equal(updated.WAN.StaticRoutes, current.WAN.StaticRoutes) || updated.Proxy.QuickLeave != current.Proxy.QuickLeave || updated.Proxy.Debug != current.Proxy.Debug || updated.Proxy.MLDVersion != current.Proxy.MLDVersion {
+		t.Fatalf("--profile vivo dropped site settings: %+v", updated)
+	}
+	if want := "Profile vivo changes the VLAN ID from 100 to 20.\n"; notices.String() != want {
+		t.Fatalf("notices = %q, want %q", notices.String(), want)
+	}
+}
+
+func TestConfigureSetProfileStopsWhenTheNoticeCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.json")
+	saveKPNWithSiteSettingsAndAChosenVLAN(t, path)
+	previous, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: failingWriter{failure: errProfileSwitchNoticeUnwritable}}
+	command := application.root()
+	command.SetArgs([]string{"configure", "set", "--profile", "vivo"})
+	if err := command.Execute(); !errors.Is(err, errProfileSwitchNoticeUnwritable) {
+		t.Fatalf("configure set = %v, want %v", err, errProfileSwitchNoticeUnwritable)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, previous) {
+		t.Fatalf("configuration changed without its notice: %q, %v", after, err)
+	}
+}
+
 func TestConfigureGetReportsAnUnconfiguredConsole(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()

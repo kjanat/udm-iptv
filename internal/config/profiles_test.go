@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -282,6 +283,158 @@ func TestApplyMovesOffTheProviderInterfaceOfThePreviousProfile(t *testing.T) {
 		}
 		if applied.WAN.Interface != test.want {
 			t.Errorf("KPN after %s on %s runs on %q, want %q", test.from, test.uplink, applied.WAN.Interface, test.want)
+		}
+	}
+}
+
+func kpnWithSiteSettingsChosenByTheUser() Config {
+	value := withPorts(DefaultKPN())
+	value.WAN.Interface = "eth9"
+	value.WAN.VLANInterface = "iptv4"
+	value.WAN.VLANMAC = "02:00:5e:10:00:01"
+	value.WAN.StaticRoutes = []string{"198.51.100.0/24"}
+	value.Proxy.QuickLeave = true
+	value.Proxy.Debug = true
+	value.Proxy.MLDVersion = MaxMLDVersion
+	value.Proxy.IGMPVersion = 2
+
+	return value
+}
+
+func TestApplyKeepsTheSiteSettingsOfTheUserAcrossAProfileSwitch(t *testing.T) {
+	t.Parallel()
+	for _, program := range []string{ProxyImproxy, ProxyIgmpproxy} {
+		current := kpnWithSiteSettingsChosenByTheUser()
+		if program == ProxyIgmpproxy {
+			current.Proxy.Program, current.Proxy.MLDVersion = ProxyIgmpproxy, 0
+		}
+		applied, err := DefaultCatalog().Apply("vivo", current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applied.Validate(); err != nil {
+			t.Fatalf("applied configuration is invalid: %v", err)
+		}
+		want := current.Clone()
+		want.Profile = "vivo"
+		want.WAN.VLAN = 20
+		want.WAN.DHCPOptions = []string{"-O", "staticroutes", "-V", "IPTV_RG"}
+		want.WAN.NATDestinations = []string{"172.28.0.0/14", "201.0.52.0/23", "200.161.71.0/24", "177.16.0.0/16"}
+		want.Proxy.SourceRanges = want.WAN.NATDestinations
+		if !reflect.DeepEqual(applied, want) {
+			t.Errorf("%s: applied %+v, want %+v", program, applied, want)
+		}
+	}
+}
+
+func TestApplyNamesTheVLANInterfaceWhenTheUserLeftItEmpty(t *testing.T) {
+	t.Parallel()
+	current := withPorts(Default())
+	current.WAN.VLANInterface = ""
+	applied, err := DefaultCatalog().Apply(ProfileKPN, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.WAN.VLANInterface != "iptv" {
+		t.Fatalf("VLAN interface = %q, want the profile's iptv", applied.WAN.VLANInterface)
+	}
+	if err := applied.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyKeepsEverySettingForCustomAndLegacy(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{ProfileCustom, profileLegacy} {
+		current := kpnWithSiteSettingsChosenByTheUser()
+		current.WAN.VLAN = 100
+		applied, err := DefaultCatalog().Apply(id, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := current.Clone()
+		want.Profile = id
+		if !reflect.DeepEqual(applied, want) {
+			t.Errorf("%s applied %+v, want %+v", id, applied, want)
+		}
+		if replaced := DefaultCatalog().SettingsReplacedByProfile(id, current, applied); replaced != nil {
+			t.Errorf("%s replaced %v", id, replaced)
+		}
+	}
+}
+
+func applyAndListTheReplacedSettings(t *testing.T, id string, before Config) []SettingReplacedByProfile {
+	t.Helper()
+	after, err := DefaultCatalog().Apply(id, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return DefaultCatalog().SettingsReplacedByProfile(id, before, after)
+}
+
+func TestSettingsReplacedByProfileNamesTheValuesTheUserChose(t *testing.T) {
+	t.Parallel()
+	before := kpnWithSiteSettingsChosenByTheUser()
+	before.WAN.VLAN = 100
+	before.WAN.NATDestinations = []string{"198.51.100.0/24"}
+	replaced := applyAndListTheReplacedSettings(t, "solcon", before)
+	want := []SettingReplacedByProfile{
+		{Profile: "solcon", Setting: "VLAN ID", ChosenByTheUser: "100", SetByTheProfile: "4"},
+		{Profile: "solcon", Setting: "NAT destinations", ChosenByTheUser: "198.51.100.0/24", SetByTheProfile: "10.0.0.0/8, 10.252.0.0/16, 10.253.0.0/16, 217.166.0.0/16"},
+	}
+	if !slices.Equal(replaced, want) {
+		t.Fatalf("replaced = %+v, want %+v", replaced, want)
+	}
+	if notice := replaced[0].String(); notice != "Profile solcon changes the VLAN ID from 100 to 4." {
+		t.Fatalf("notice = %q", notice)
+	}
+}
+
+func TestSettingsReplacedByProfileLeavesOutTheValuesOfThePreviousProfile(t *testing.T) {
+	t.Parallel()
+	if replaced := applyAndListTheReplacedSettings(t, "vivo", kpnWithSiteSettingsChosenByTheUser()); replaced != nil {
+		t.Fatalf("replaced = %+v, want nothing", replaced)
+	}
+}
+
+func TestSettingsReplacedByProfileTreatsEveryValueOfACustomConfigurationAsChosen(t *testing.T) {
+	t.Parallel()
+	replaced := applyAndListTheReplacedSettings(t, ProfileKPN, withPorts(Default()))
+	want := []SettingReplacedByProfile{
+		{Profile: ProfileKPN, Setting: "VLAN ID", ChosenByTheUser: "0", SetByTheProfile: "4"},
+		{Profile: ProfileKPN, Setting: "DHCP", ChosenByTheUser: "off", SetByTheProfile: "on"},
+		{Profile: ProfileKPN, Setting: "DHCP options", ChosenByTheUser: "none", SetByTheProfile: "-O staticroutes -V IPTV_RG"},
+		{Profile: ProfileKPN, Setting: "NAT destinations", ChosenByTheUser: "none", SetByTheProfile: "213.75.0.0/16, 217.166.0.0/16, 195.121.0.0/16"},
+		{Profile: ProfileKPN, Setting: "multicast sources", ChosenByTheUser: "none", SetByTheProfile: "213.75.0.0/16, 217.166.0.0/16, 195.121.0.0/16"},
+	}
+	if !slices.Equal(replaced, want) {
+		t.Fatalf("replaced = %+v, want %+v", replaced, want)
+	}
+}
+
+func TestSettingsReplacedByProfileNamesAWANPortReplacedByAProviderInterface(t *testing.T) {
+	t.Parallel()
+	onMagentaTV, err := DefaultCatalog().Apply("magentatv", withPorts(DefaultKPN()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	customOnPPP0 := withPorts(Default())
+	customOnPPP0.WAN.Interface = "ppp0"
+	customOnPPP0.WAN.NATDestinations = onMagentaTV.WAN.NATDestinations
+	customOnPPP0.Proxy.SourceRanges = onMagentaTV.Proxy.SourceRanges
+	for _, test := range []struct {
+		name, profile string
+		before        Config
+		want          []SettingReplacedByProfile
+	}{
+		{"kpn port to magentatv", "magentatv", kpnWithSiteSettingsChosenByTheUser(), []SettingReplacedByProfile{{Profile: "magentatv", Setting: "WAN interface", ChosenByTheUser: "eth9", SetByTheProfile: "ppp0"}}},
+		{"kpn port to posttv", "posttv", kpnWithSiteSettingsChosenByTheUser(), nil},
+		{"magentatv again", "magentatv", onMagentaTV, nil},
+		{"custom on ppp0 to magentatv", "magentatv", customOnPPP0, nil},
+	} {
+		if replaced := applyAndListTheReplacedSettings(t, test.profile, test.before); !slices.Equal(replaced, test.want) {
+			t.Errorf("%s: replaced = %+v, want %+v", test.name, replaced, test.want)
 		}
 	}
 }
