@@ -55,7 +55,7 @@ func TestActivationFailureRetainsLocalAndReportedDiagnostics(t *testing.T) {
 			t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path="+filepath.Join(t.TempDir(), "missing-bus"))
 			capture := captureTelemetry(t)
 			var local bytes.Buffer
-			application := &Application{ConfigPath: filepath.Join(t.TempDir(), "missing.json"), Err: &local}
+			application := &Application{ConfigPath: filepath.Join(t.TempDir(), "missing.json"), Err: &local, proxyPreflight: reportNoCompetingMulticastProxy}
 			err := runHealthFailureReport(t, config.Telemetry{Consent: config.TelemetryConsentGranted, Enabled: true, Errors: true}, func(ctx context.Context) error {
 				return test.run(application, ctx)
 			})

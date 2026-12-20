@@ -345,7 +345,8 @@ func TestPackageManagedUpgradeInstallsThePackage(t *testing.T) {
 	fetched := ""
 	upgrader := &Upgrader{
 		Version: "5.0.1", StateDir: "/data/udm-iptv", Out: &out, Err: &errOut,
-		installed: func(string) bool { return true },
+		installed:      func(string) bool { return true },
+		proxyPreflight: reportNoCompetingMulticastProxy,
 		packages: packageCommands{
 			record: func(context.Context) (installer.PackageRecord, error) {
 				return installer.PackageRecord{Status: "installed", Version: "5.0.1"}, nil
@@ -386,6 +387,33 @@ func TestPackageManagedUpgradeInstallsThePackage(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Installing the package...") {
 		t.Fatalf("output does not say the package is installed: %q", out.String())
+	}
+}
+
+func TestUpgradeStopsBeforeDownloadingWhenAnotherMulticastProxyRuns(t *testing.T) {
+	t.Parallel()
+	fetched := false
+	release := &github.RepositoryRelease{TagName: new("v5.0.2"), Assets: []*github.ReleaseAsset{
+		{Name: new(packageAssetName()), URL: new("https://api.github.com/repos/kjanat/udm-iptv/releases/assets/1")},
+		{Name: new("SHA256SUMS"), URL: new("https://api.github.com/repos/kjanat/udm-iptv/releases/assets/2")},
+	}}
+	upgrader := &Upgrader{
+		Version: "5.0.1", StateDir: "/data/udm-iptv", Out: io.Discard, Err: io.Discard,
+		installed:      func(string) bool { return true },
+		proxyPreflight: func(context.Context) error { return errTestCompetingMulticastProxy },
+		resolve: func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error) {
+			return upgradeCandidate{release: release, version: "5.0.2"}, nil
+		},
+		packages: packageCommands{record: func(context.Context) (installer.PackageRecord, error) {
+			return installer.PackageRecord{Status: "installed", Version: "5.0.1"}, nil
+		}},
+		fetch: func(context.Context, upgradeCandidate, string, string, string, string, os.FileMode) (string, error) {
+			fetched = true
+			return "", nil
+		},
+	}
+	if err := upgrader.Upgrade(t.Context(), UpgradeOptions{}); !errors.Is(err, errTestCompetingMulticastProxy) || fetched {
+		t.Fatalf("upgrade with a competing proxy: err=%v fetched=%t", err, fetched)
 	}
 }
 
@@ -581,7 +609,12 @@ type majorVersionUpgradeOutcome struct {
 
 const runningVersionBeforeUpgrade = "5.4.0"
 
-var errTerminalClosed = errors.New("terminal closed")
+var (
+	errTerminalClosed              = errors.New("terminal closed")
+	errTestCompetingMulticastProxy = errors.New("another multicast proxy is running")
+)
+
+func reportNoCompetingMulticastProxy(context.Context) error { return nil }
 
 func runPackageUpgradeTo(t *testing.T, candidateVersion string, options UpgradeOptions, confirmation MajorVersionChangeConfirmation) (majorVersionUpgradeOutcome, error) {
 	t.Helper()
@@ -593,7 +626,8 @@ func runPackageUpgradeTo(t *testing.T, candidateVersion string, options UpgradeO
 	}}
 	upgrader := &Upgrader{
 		Version: runningVersionBeforeUpgrade, StateDir: "/data/udm-iptv", Out: &out, Err: io.Discard,
-		installed: func(string) bool { return true },
+		installed:      func(string) bool { return true },
+		proxyPreflight: reportNoCompetingMulticastProxy,
 		resolve: func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error) {
 			return upgradeCandidate{release: release, version: candidateVersion}, nil
 		},

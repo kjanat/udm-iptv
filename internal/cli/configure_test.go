@@ -25,6 +25,8 @@ var (
 	errTestActivation    = errors.New("service failed")
 )
 
+func reportNoCompetingMulticastProxy(context.Context) error { return nil }
+
 func TestConfigureSetAppliesFlagsAfterLoading(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -35,7 +37,7 @@ func TestConfigureSetAppliesFlagsAfterLoading(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &output}
+	application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &output, proxyPreflight: reportNoCompetingMulticastProxy}
 	command := application.root()
 	command.SetArgs([]string{"configure", "set", "--wan-interface", "eth9", "--quickleave=true"})
 	if err := command.Execute(); err != nil {
@@ -152,7 +154,7 @@ func TestConfigureSetKeepsSavedInterfaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		var output bytes.Buffer
-		application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &output, seed: seedBR0}
+		application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &output, seed: seedBR0, proxyPreflight: reportNoCompetingMulticastProxy}
 		command := application.root()
 		command.SetArgs([]string{"configure", "set", "--profile", profile})
 		if err := command.Execute(); err != nil {
@@ -190,7 +192,7 @@ func TestConfigureSetProfileKeepsSiteSettingsAndNamesTheReplacedVLAN(t *testing.
 	path := filepath.Join(directory, "config.json")
 	current := saveKPNWithSiteSettingsAndAChosenVLAN(t, path)
 	var output, notices bytes.Buffer
-	application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &notices}
+	application := &Application{Version: "test", ConfigPath: path, StateDir: filepath.Join(directory, "state"), Out: &output, Err: &notices, proxyPreflight: reportNoCompetingMulticastProxy}
 	command := application.root()
 	command.SetArgs([]string{"configure", "set", "--profile", "vivo"})
 	if err := command.Execute(); err != nil {

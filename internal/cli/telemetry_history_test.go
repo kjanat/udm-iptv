@@ -27,7 +27,7 @@ func TestSavedConfigurationTelemetryDropStaysOffStderr(t *testing.T) {
 	var stderr bytes.Buffer
 	application := &Application{
 		ConfigPath: filepath.Join(directory, "config.json"), StateDir: directory,
-		Out: io.Discard, Err: &stderr, seed: seedBR0,
+		Out: io.Discard, Err: &stderr, seed: seedBR0, proxyPreflight: reportNoCompetingMulticastProxy,
 		networkIdentity: func(context.Context) telemetry.NetworkIdentity { return telemetry.NetworkIdentity{} },
 	}
 	root := application.root()
@@ -76,7 +76,7 @@ func runFirstConfigurationCase(t *testing.T, testCase firstConfigurationCase) {
 	directory := t.TempDir()
 	lookups := 0
 	application := &Application{
-		ConfigPath: filepath.Join(directory, "config.json"), StateDir: directory, Out: io.Discard, Err: io.Discard, seed: seedBR0,
+		ConfigPath: filepath.Join(directory, "config.json"), StateDir: directory, Out: io.Discard, Err: io.Discard, seed: seedBR0, proxyPreflight: reportNoCompetingMulticastProxy,
 		networkIdentity: func(context.Context) telemetry.NetworkIdentity {
 			lookups++
 

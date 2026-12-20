@@ -59,7 +59,7 @@ func TestTelemetryConfigurationIsOptInAndPreservesSelection(t *testing.T) {
 	if err := config.Save(path, configtest.Custom()); err != nil {
 		t.Fatal(err)
 	}
-	application := &Application{ConfigPath: path, StateDir: dir, Out: io.Discard, Err: io.Discard}
+	application := &Application{ConfigPath: path, StateDir: dir, Out: io.Discard, Err: io.Discard, proxyPreflight: reportNoCompetingMulticastProxy}
 	for _, testCase := range []struct {
 		name string
 		args []string

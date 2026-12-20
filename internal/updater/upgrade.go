@@ -107,7 +107,11 @@ func (application *Upgrader) Upgrade(ctx context.Context, options UpgradeOptions
 }
 
 func (application *Upgrader) applyPlannedRelease(ctx context.Context, candidate upgradeCandidate, plan upgradePlan, force bool) error {
-	err := proxycheck.Check(ctx)
+	proxyPreflight := application.proxyPreflight
+	if proxyPreflight == nil {
+		proxyPreflight = proxycheck.Check
+	}
+	err := proxyPreflight(ctx)
 	if err != nil {
 		return fmt.Errorf("check multicast proxy before upgrade: %w", err)
 	}
@@ -910,4 +914,5 @@ type Upgrader struct {
 	fetch                         assetFetcher
 	installed                     func(string) bool
 	resolve                       func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error)
+	proxyPreflight                func(context.Context) error
 }
