@@ -15,14 +15,14 @@ import (
 
 // The fixtures are the SHA256SUMS asset of kjanat/udm-iptv release v5.0.0-preview.13, its bundle from `gh attestation download` and the Sigstore public-good root from `gh attestation trusted-root`.
 const (
-	pinnedAttestationReleaseTag            = "v5.0.0-preview.13"
-	pinnedAttestationTrustedRootPath       = "testdata/attestation/sigstore-public-good-trusted-root.json"
-	pinnedAttestationBundlePath            = "testdata/attestation/v5.0.0-preview.13/SHA256SUMS.sigstore.json"
-	pinnedAttestationArtifactDirectoryPath = "testdata/attestation/v5.0.0-preview.13"
-	pinnedAttestationArtifactName          = "SHA256SUMS"
+	committedAttestationReleaseTag            = "v5.0.0-preview.13"
+	committedAttestationTrustedRootPath       = "testdata/attestation/sigstore-public-good-trusted-root.json"
+	committedAttestationBundlePath            = "testdata/attestation/v5.0.0-preview.13/SHA256SUMS.sigstore.json"
+	committedAttestationArtifactDirectoryPath = "testdata/attestation/v5.0.0-preview.13"
+	committedAttestationArtifactName          = "SHA256SUMS"
 )
 
-func readPinnedAttestationFixture(t *testing.T, path string) []byte {
+func readCommittedAttestationFixture(t *testing.T, path string) []byte {
 	t.Helper()
 	document, err := os.ReadFile(filepath.FromSlash(path))
 	if err != nil {
@@ -32,29 +32,29 @@ func readPinnedAttestationFixture(t *testing.T, path string) []byte {
 	return document
 }
 
-func parsePinnedSigstoreTrustedRoot(t *testing.T, document []byte) *root.TrustedRoot {
+func parseCommittedSigstoreTrustedRoot(t *testing.T, document []byte) *root.TrustedRoot {
 	t.Helper()
 	trustedRoot, err := root.NewTrustedRootFromJSON(document)
 	if err != nil {
-		t.Fatalf("parse pinned sigstore trusted root: %v", err)
+		t.Fatalf("parse committed sigstore trusted root: %v", err)
 	}
 
 	return trustedRoot
 }
 
-func parsePinnedAttestationBundle(t *testing.T, document []byte) *bundle.Bundle {
+func parseCommittedAttestationBundle(t *testing.T, document []byte) *bundle.Bundle {
 	t.Helper()
 	attestation, ok := parseBundle(document)
 	if !ok {
-		t.Fatal("pinned attestation bundle must parse")
+		t.Fatal("committed attestation bundle must parse")
 	}
 
 	return attestation
 }
 
-func pinnedAttestedArtifactDigest(t *testing.T) string {
+func committedAttestedArtifactDigest(t *testing.T) string {
 	t.Helper()
-	digest, err := fileDigest(filepath.FromSlash(pinnedAttestationArtifactDirectoryPath), pinnedAttestationArtifactName)
+	digest, err := fileDigest(filepath.FromSlash(committedAttestationArtifactDirectoryPath), committedAttestationArtifactName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func pinnedAttestedArtifactDigest(t *testing.T) string {
 	return digest
 }
 
-func pinnedAttestationCandidate(owner, repository, tag string) upgradeCandidate {
+func committedAttestationCandidate(owner, repository, tag string) upgradeCandidate {
 	return upgradeCandidate{owner: owner, repository: repository, release: &github.RepositoryRelease{TagName: new(tag)}}
 }
 
@@ -73,7 +73,7 @@ func verifyUnderProductionAttestationPolicy(t *testing.T, trustedMaterial root.T
 		t.Fatal(err)
 	}
 	if _, err := verifier.Verify(attestation, policy); err != nil {
-		return fmt.Errorf("verify pinned attestation: %w", err)
+		return fmt.Errorf("verify committed attestation: %w", err)
 	}
 
 	return nil
@@ -110,22 +110,22 @@ func replaceJSONObjectField(t *testing.T, document []byte, field string, replace
 	return rewritten
 }
 
-func TestPinnedReleaseAttestationVerifiesUnderProductionPolicy(t *testing.T) {
+func TestCommittedReleaseAttestationVerifiesUnderProductionPolicy(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parsePinnedSigstoreTrustedRoot(t, readPinnedAttestationFixture(t, pinnedAttestationTrustedRootPath))
-	attestation := parsePinnedAttestationBundle(t, readPinnedAttestationFixture(t, pinnedAttestationBundlePath))
-	candidate := pinnedAttestationCandidate("kjanat", "udm-iptv", pinnedAttestationReleaseTag)
-	if err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, pinnedAttestedArtifactDigest(t)); err != nil {
-		t.Fatalf("the %s attestation of %s must verify: %v", pinnedAttestationReleaseTag, pinnedAttestationArtifactName, err)
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
+	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	if err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t)); err != nil {
+		t.Fatalf("the %s attestation of %s must verify: %v", committedAttestationReleaseTag, committedAttestationArtifactName, err)
 	}
 }
 
-func TestPinnedReleaseAttestationRejectsTamperedArtifactDigest(t *testing.T) {
+func TestCommittedReleaseAttestationRejectsTamperedArtifactDigest(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parsePinnedSigstoreTrustedRoot(t, readPinnedAttestationFixture(t, pinnedAttestationTrustedRootPath))
-	attestation := parsePinnedAttestationBundle(t, readPinnedAttestationFixture(t, pinnedAttestationBundlePath))
-	candidate := pinnedAttestationCandidate("kjanat", "udm-iptv", pinnedAttestationReleaseTag)
-	digest := pinnedAttestedArtifactDigest(t)
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
+	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	digest := committedAttestedArtifactDigest(t)
 	flipped := "0"
 	if strings.HasSuffix(digest, "0") {
 		flipped = "1"
@@ -136,19 +136,19 @@ func TestPinnedReleaseAttestationRejectsTamperedArtifactDigest(t *testing.T) {
 	}
 }
 
-func TestPinnedReleaseAttestationRejectsForeignSignerIdentity(t *testing.T) {
+func TestCommittedReleaseAttestationRejectsForeignSignerIdentity(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parsePinnedSigstoreTrustedRoot(t, readPinnedAttestationFixture(t, pinnedAttestationTrustedRootPath))
-	digest := pinnedAttestedArtifactDigest(t)
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
+	digest := committedAttestedArtifactDigest(t)
 	for name, candidate := range map[string]upgradeCandidate{
-		"another repository":              pinnedAttestationCandidate("sigstore", "sigstore", pinnedAttestationReleaseTag),
-		"another owner of the repository": pinnedAttestationCandidate("attacker", "udm-iptv", pinnedAttestationReleaseTag),
-		"another release tag":             pinnedAttestationCandidate("kjanat", "udm-iptv", "v5.0.0-preview.12"),
+		"another repository":              committedAttestationCandidate("sigstore", "sigstore", committedAttestationReleaseTag),
+		"another owner of the repository": committedAttestationCandidate("attacker", "udm-iptv", committedAttestationReleaseTag),
+		"another release tag":             committedAttestationCandidate("kjanat", "udm-iptv", "v5.0.0-preview.12"),
 	} {
-		attestation := parsePinnedAttestationBundle(t, readPinnedAttestationFixture(t, pinnedAttestationBundlePath))
+		attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
 		err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, digest)
 		if err == nil {
-			t.Fatalf("the %s attestation must not verify for %s", pinnedAttestationReleaseTag, name)
+			t.Fatalf("the %s attestation must not verify for %s", committedAttestationReleaseTag, name)
 		}
 		if !strings.Contains(err.Error(), "certificate identity") {
 			t.Fatalf("%s must fail the certificate identity check: %v", name, err)
@@ -156,15 +156,15 @@ func TestPinnedReleaseAttestationRejectsForeignSignerIdentity(t *testing.T) {
 	}
 }
 
-func TestPinnedReleaseAttestationRequiresTransparencyLogEntry(t *testing.T) {
+func TestCommittedReleaseAttestationRequiresTransparencyLogEntry(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parsePinnedSigstoreTrustedRoot(t, readPinnedAttestationFixture(t, pinnedAttestationTrustedRootPath))
-	pinnedBundle := readPinnedAttestationFixture(t, pinnedAttestationBundlePath)
-	materialWithoutTransparencyLogEntry := replaceJSONObjectField(t, jsonObjectField(t, pinnedBundle, "verificationMaterial"), "tlogEntries", json.RawMessage(`[]`))
-	withoutTransparencyLogEntry := replaceJSONObjectField(t, pinnedBundle, "verificationMaterial", materialWithoutTransparencyLogEntry)
-	attestation := parsePinnedAttestationBundle(t, withoutTransparencyLogEntry)
-	candidate := pinnedAttestationCandidate("kjanat", "udm-iptv", pinnedAttestationReleaseTag)
-	err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, pinnedAttestedArtifactDigest(t))
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
+	committedBundle := readCommittedAttestationFixture(t, committedAttestationBundlePath)
+	materialWithoutTransparencyLogEntry := replaceJSONObjectField(t, jsonObjectField(t, committedBundle, "verificationMaterial"), "tlogEntries", json.RawMessage(`[]`))
+	withoutTransparencyLogEntry := replaceJSONObjectField(t, committedBundle, "verificationMaterial", materialWithoutTransparencyLogEntry)
+	attestation := parseCommittedAttestationBundle(t, withoutTransparencyLogEntry)
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t))
 	if err == nil {
 		t.Fatal("a bundle without a transparency log entry must not verify")
 	}
@@ -173,13 +173,13 @@ func TestPinnedReleaseAttestationRequiresTransparencyLogEntry(t *testing.T) {
 	}
 }
 
-func TestPinnedReleaseAttestationRequiresSignedCertificateTimestamp(t *testing.T) {
+func TestCommittedReleaseAttestationRequiresSignedCertificateTimestamp(t *testing.T) {
 	t.Parallel()
-	withoutCertificateTransparencyLogs := replaceJSONObjectField(t, readPinnedAttestationFixture(t, pinnedAttestationTrustedRootPath), "ctlogs", json.RawMessage(`[]`))
-	trustedRoot := parsePinnedSigstoreTrustedRoot(t, withoutCertificateTransparencyLogs)
-	attestation := parsePinnedAttestationBundle(t, readPinnedAttestationFixture(t, pinnedAttestationBundlePath))
-	candidate := pinnedAttestationCandidate("kjanat", "udm-iptv", pinnedAttestationReleaseTag)
-	err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, pinnedAttestedArtifactDigest(t))
+	withoutCertificateTransparencyLogs := replaceJSONObjectField(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath), "ctlogs", json.RawMessage(`[]`))
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, withoutCertificateTransparencyLogs)
+	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t))
 	if err == nil {
 		t.Fatal("a certificate without a trusted signed certificate timestamp must not verify")
 	}
