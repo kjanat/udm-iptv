@@ -506,7 +506,7 @@ func verifyRekorInclusionProofUnderTheSignedCheckpoint(entry rekorTransparencyLo
 	return verifyRekorCheckpoint(proof.Checkpoint.Envelope, logKey, uint64(proof.TreeSize), proof.RootHash)
 }
 
-// Rekor signs the RFC 8785 canonical JSON of body, integratedTime, logID and logIndex, and base64, hex and decimal digits need no JSON escapes.
+// Rekor signs the RFC 8785 JSON serialization of body, integratedTime, logID and logIndex, and base64, hex and decimal digits need no JSON escapes.
 func rekorSignedEntryTimestampPayload(entry rekorTransparencyLogEntry) []byte {
 	return fmt.Appendf(nil, `{"body":"%s","integratedTime":%d,"logID":"%s","logIndex":%d}`,
 		base64.StdEncoding.EncodeToString(entry.CanonicalizedBody), entry.IntegratedTime, hex.EncodeToString(entry.LogID.KeyID), entry.LogIndex)
@@ -875,7 +875,7 @@ func precertificateTBSWithoutSignedCertificateTimestampList(rawTBS []byte) ([]by
 	var tbs asn1.RawValue
 	rest, err := asn1.Unmarshal(rawTBS, &tbs)
 	if err != nil || len(rest) != 0 {
-		return nil, fmt.Errorf("%w: the TBS certificate is no DER SEQUENCE", errSignedCertificateTimestampUntrusted)
+		return nil, fmt.Errorf("%w: the TBS certificate is no single DER value", errSignedCertificateTimestampUntrusted)
 	}
 	var rebuilt []byte
 	removed := false
