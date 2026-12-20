@@ -1,12 +1,35 @@
 package atomicfile
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/kjanat/udm-iptv/internal/filemode"
+)
+
+type temporaryFile interface {
+	io.Writer
+	Name() string
+	Chmod(mode os.FileMode) error
+	Sync() error
+	Close() error
+}
+
+type directoryHandle interface {
+	Chmod(mode os.FileMode) error
+	Sync() error
+	Close() error
+}
+
+var (
+	createTemporaryFile = createTemporaryFileOnDisk
+	openDirectory       = openDirectoryOnDisk
 )
 
 // Copy atomically replaces target with source's content, mode preserved as executable.
@@ -16,46 +39,33 @@ func Copy(source, target string) error {
 		return fmt.Errorf("open %s: %w", source, err)
 	}
 	defer closeIgnoringError(input)
-	if err := os.MkdirAll(filepath.Dir(target), filemode.SharedDir); err != nil {
-		return fmt.Errorf("create parent directory for %s: %w", target, err)
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(target), ".udm-iptv-*")
-	if err != nil {
-		return fmt.Errorf("create temporary file for %s: %w", target, err)
-	}
-	name := temporary.Name()
-	defer removeIgnoringError(name)
-	if _, err := io.Copy(temporary, input); err != nil {
-		closeIgnoringError(temporary)
 
-		return fmt.Errorf("copy %s to %s: %w", source, target, err)
-	}
-	if err := temporary.Chmod(filemode.Executable); err != nil {
-		closeIgnoringError(temporary)
+	return replace(target, filemode.Executable, func(output io.Writer) error {
+		if _, err := io.Copy(output, input); err != nil {
+			return fmt.Errorf("copy %s to %s: %w", source, target, err)
+		}
 
-		return fmt.Errorf("set file permissions for %s: %w", target, err)
-	}
-	if err := temporary.Sync(); err != nil {
-		closeIgnoringError(temporary)
-
-		return fmt.Errorf("sync %s: %w", target, err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close temporary file for %s: %w", target, err)
-	}
-	if err := os.Rename(name, target); err != nil {
-		return fmt.Errorf("replace %s: %w", target, err)
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // Write atomically replaces path with data, creating parent directories as needed.
 func Write(path string, data []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), filemode.SharedDir); err != nil {
+	return replace(path, mode, func(output io.Writer) error {
+		if _, err := output.Write(data); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
+
+		return nil
+	})
+}
+
+func replace(path string, mode os.FileMode, fill func(io.Writer) error) error {
+	directory := filepath.Dir(path)
+	if err := createParentDirectories(directory); err != nil {
 		return fmt.Errorf("create parent directory for %s: %w", path, err)
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".udm-iptv-*")
+	temporary, err := createTemporaryFile(directory)
 	if err != nil {
 		return fmt.Errorf("create temporary file for %s: %w", path, err)
 	}
@@ -66,13 +76,14 @@ func Write(path string, data []byte, mode os.FileMode) error {
 
 		return fmt.Errorf("set file permissions for %s: %w", path, err)
 	}
-	if _, err := temporary.Write(data); err != nil {
+	if err := fill(temporary); err != nil {
 		closeIgnoringError(temporary)
 
-		return fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
 	if err := temporary.Sync(); err != nil {
 		closeIgnoringError(temporary)
+
 		return fmt.Errorf("sync %s: %w", path, err)
 	}
 	if err := temporary.Close(); err != nil {
@@ -81,7 +92,93 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	if err := os.Rename(name, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
+	if err := syncDirectory(directory); err != nil {
+		return fmt.Errorf("persist replacement of %s: %w", path, err)
+	}
+
 	return nil
+}
+
+func createParentDirectories(directory string) error {
+	missing := missingDirectories(directory)
+	if err := os.MkdirAll(directory, filemode.SharedDir); err != nil {
+		return fmt.Errorf("make directories: %w", err)
+	}
+	for _, created := range missing {
+		if err := withDirectory(created, setSharedDirectoryMode); err != nil {
+			return err
+		}
+		if err := syncDirectory(filepath.Dir(created)); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func missingDirectories(directory string) []string {
+	var missing []string
+	for current, previous := directory, ""; current != previous; current, previous = filepath.Dir(current), current {
+		if _, err := os.Lstat(current); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		missing = append([]string{current}, missing...)
+	}
+
+	return missing
+}
+
+func setSharedDirectoryMode(directory directoryHandle) error {
+	if err := directory.Chmod(filemode.SharedDir); err != nil {
+		return fmt.Errorf("set permissions: %w", err)
+	}
+
+	return nil
+}
+
+func syncDirectory(path string) error {
+	return withDirectory(path, func(directory directoryHandle) error {
+		if err := directory.Sync(); err != nil {
+			return fmt.Errorf("sync: %w", err)
+		}
+
+		return nil
+	})
+}
+
+func withDirectory(path string, action func(directoryHandle) error) error {
+	directory, err := openDirectory(path)
+	if err != nil {
+		return err
+	}
+	if err := action(directory); err != nil {
+		closeIgnoringError(directory)
+
+		return fmt.Errorf("directory %s: %w", path, err)
+	}
+	if err := directory.Close(); err != nil {
+		return fmt.Errorf("close directory %s: %w", path, err)
+	}
+
+	return nil
+}
+
+func createTemporaryFileOnDisk(directory string) (temporaryFile, error) {
+	file, err := os.CreateTemp(directory, ".udm-iptv-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temporary file in %s: %w", directory, err)
+	}
+
+	return file, nil
+}
+
+func openDirectoryOnDisk(path string) (directoryHandle, error) {
+	directory, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open directory %s: %w", path, err)
+	}
+
+	return directory, nil
 }
 
 func closeIgnoringError(closer io.Closer) {
