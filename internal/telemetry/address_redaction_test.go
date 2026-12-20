@@ -380,7 +380,7 @@ func TestMetricStringAttributesCarryAliases(t *testing.T) {
 	}
 }
 
-func TestAttachmentRedactionReplacesALeadingAddressFragment(t *testing.T) {
+func TestCutTextReplacesALeadingAddressFragmentAndKeepsADate(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name string
@@ -390,22 +390,25 @@ func TestAttachmentRedactionReplacesALeadingAddressFragment(t *testing.T) {
 		{"IPv4 fragment", "168.1.15 joined", "<address-fragment> joined"},
 		{"MAC fragment", "bb:cc:dd:ee:ff joined", "<address-fragment> joined"},
 		{"IPv6 fragment", "7:aabb:ccff:fedd:eeff joined", "<address-fragment> joined"},
-		{"fragment before whole addresses", "168.1.15 via 10.0.0.1", "<address-fragment> via <private-ip-1>"},
-		{"whole leading address", "192.168.1.15 joined", "<private-ip-1> joined"},
+		{"fragment before whole addresses", "168.1.15 via 10.0.0.1", "<address-fragment> via 10.0.0.1"},
+		{"whole leading address", "192.168.1.15 joined", "192.168.1.15 joined"},
+		{"RFC 3339 timestamp", "2026-12-20T01:02:03Z joined", "2026-12-20T01:02:03Z joined"},
+		{"journal short-iso timestamp", "2026-12-20T01:02:03.123456+0100 joined", "2026-12-20T01:02:03.123456+0100 joined"},
+		{"date and time", "2026-12-20 01:02:03 joined", "2026-12-20 01:02:03 joined"},
 		{"leading run with one separator", "1.15 joined", "1.15 joined"},
-		{"leading text", "joined 192.168.1.15", "joined <private-ip-1>"},
+		{"leading text", "joined 192.168.1.15", "joined 192.168.1.15"},
 		{"empty", "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			if got := string(newReportAddressAliases().redactBytesThatMayStartWithAnAddressFragment([]byte(testCase.text))); got != testCase.want {
-				t.Fatalf("redacted %q to %q, want %q", testCase.text, got, testCase.want)
+			if got := string(withALeadingAddressFragmentReplaced([]byte(testCase.text))); got != testCase.want {
+				t.Fatalf("replaced %q with %q, want %q", testCase.text, got, testCase.want)
 			}
 		})
 	}
 }
 
-func TestFailureAttachmentStartingWithAnAddressFragmentCarriesThePlaceholder(t *testing.T) {
-	failure, _ := failAnOperationWithAddressesEverywhere(t, []byte("168.1.15 joined\nReceiver: "+receiverAddress+"\n"))
-	assertEqual(t, "diagnostics attachment", attachmentText(t, failure, attachmentName), "<address-fragment> joined\nReceiver: <private-ip-3>\n")
+func TestFailureAttachmentStartingWithATimestampKeepsIt(t *testing.T) {
+	failure, _ := failAnOperationWithAddressesEverywhere(t, []byte("2026-12-20T01:02:03Z joined\nReceiver: "+receiverAddress+"\n"))
+	assertEqual(t, "diagnostics attachment", attachmentText(t, failure, attachmentName), "2026-12-20T01:02:03Z joined\nReceiver: <private-ip-3>\n")
 }

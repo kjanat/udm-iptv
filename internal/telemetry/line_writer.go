@@ -47,6 +47,7 @@ type outputTail struct {
 	mu                             sync.Mutex
 	buffer                         []byte
 	bufferStartsMidwayThroughALine bool
+	outputWasDiscarded             bool
 }
 
 func (tail *outputTail) Write(data []byte) (int, error) {
@@ -59,6 +60,7 @@ func (tail *outputTail) Write(data []byte) (int, error) {
 	}
 	discarded := streamed - retained
 	if discarded > 0 {
+		tail.outputWasDiscarded = true
 		tail.bufferStartsMidwayThroughALine = byteOfTheBufferFollowedByData(tail.buffer, data, discarded-1) != '\n'
 	}
 	switch {
@@ -83,10 +85,14 @@ func byteOfTheBufferFollowedByData(buffer, data []byte, index int) byte {
 func (tail *outputTail) bytes() []byte {
 	tail.mu.Lock()
 	defer tail.mu.Unlock()
+	kept := tail.buffer
 	if tail.bufferStartsMidwayThroughALine {
-		return slices.Clone(withoutThePartialLineAtTheStartOfACutTail(tail.buffer))
+		kept = withoutThePartialLineAtTheStartOfACutTail(kept)
 	}
-	return slices.Clone(tail.buffer)
+	if tail.outputWasDiscarded {
+		return withALeadingAddressFragmentReplaced(kept)
+	}
+	return slices.Clone(kept)
 }
 
 func withoutThePartialLineAtTheStartOfACutTail(text []byte) []byte {

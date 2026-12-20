@@ -220,3 +220,43 @@ func TestOutputTailAfterOptInStartsOnTheFirstWholeLineWhenTheOptOutCutALine(t *t
 	writeSubprocessOutput(t, writer, "168.1.15 resumed\nafter the opt-in\n")
 	assertProxyOutputTail(t, r, "after the opt-in\n")
 }
+
+func TestOutputTailWithoutACutKeepsItsLeadingRun(t *testing.T) {
+	for name, output := range map[string]string{
+		"date and time":         "2026-12-20 01:02:03 joined\n",
+		"address-shaped run":    "168.1.15 joined\n",
+		"RFC 3339 timestamp":    "2026-12-20T01:02:03Z joined\n",
+		"journal short-iso run": "2026-12-20T01:02:03.123456+0100 joined\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, transport := newRecordingReporter(t, testSettings())
+			writeSubprocessOutput(t, r.LineWriter(t.Context(), "proxy"), output)
+			assertEqual(t, "output tail attachment", string(failureOutput(t, r, transport)), output)
+		})
+	}
+}
+
+func TestCutOutputTailReplacesALeadingAddressFragmentAndKeepsATimestamp(t *testing.T) {
+	const cutLine = "seen 192.168.1.15\n"
+	for _, testCase := range []struct {
+		name          string
+		firstLine     string
+		wantFirstLine string
+	}{
+		{"RFC 3339 timestamp", "2026-12-20T01:02:03Z joined\n", "2026-12-20T01:02:03Z joined\n"},
+		{"date and time", "2026-12-20 01:02:03 joined\n", "2026-12-20 01:02:03 joined\n"},
+		{"address fragment", "168.1.15 joined\n", "<address-fragment> joined\n"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			r, transport := newRecordingReporter(t, testSettings())
+			writer := r.LineWriter(t.Context(), "proxy")
+			const discardedBytes = len("seen 192.")
+			filler := strings.Repeat("z", outputTailLimit-len(cutLine)-len(testCase.firstLine)+discardedBytes-1) + "\n"
+			writeSubprocessOutput(t, writer, cutLine+testCase.firstLine)
+			writeSubprocessOutput(t, writer, filler)
+			if attachment := string(failureOutput(t, r, transport)); attachment != testCase.wantFirstLine+filler {
+				t.Fatalf("cut output tail attachment starts with %q, want %q", attachment[:len(testCase.wantFirstLine)], testCase.wantFirstLine)
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/getsentry/sentry-go"
 	"github.com/getsentry/sentry-go/attribute"
@@ -89,20 +90,26 @@ func (aliases *reportAddressAliases) redactBytes(text []byte) []byte {
 	return redacted
 }
 
-func (aliases *reportAddressAliases) redactBytesThatMayStartWithAnAddressFragment(text []byte) []byte {
+func withALeadingAddressFragmentReplaced(text []byte) []byte {
 	leadingRunLength := 0
 	for leadingRunLength < len(text) && addressLiteralByte(text[leadingRunLength]) {
 		leadingRunLength++
 	}
 	leadingRun := text[:leadingRunLength]
-	if !runCanHoldAnAddress(leadingRun) {
-		return aliases.redactBytes(text)
+	if !runCanHoldAnAddress(leadingRun) || runIsADate(leadingRun) {
+		return slices.Clone(text)
 	}
-	if end, _ := aliases.longestAddressLiteralAt(leadingRun, 0); end > 0 {
-		return aliases.redactBytes(text)
+	if end, _ := newReportAddressAliases().longestAddressLiteralAt(leadingRun, 0); end > 0 {
+		return slices.Clone(text)
 	}
 
-	return append([]byte(addressFragmentPlaceholder), aliases.redactBytes(text[leadingRunLength:])...)
+	return append([]byte(addressFragmentPlaceholder), text[leadingRunLength:]...)
+}
+
+func runIsADate(run []byte) bool {
+	_, err := time.Parse(time.DateOnly, string(run))
+
+	return err == nil
 }
 
 func hexDigit(character byte) bool {
@@ -285,7 +292,7 @@ func redactEventAddresses(event *sentry.Event) {
 	attachments := make([]*sentry.Attachment, 0, len(event.Attachments))
 	for _, attachment := range event.Attachments {
 		attachments = append(attachments, compressLargeDiagnostics(&sentry.Attachment{
-			Filename: attachment.Filename, ContentType: attachment.ContentType, Payload: aliases.redactBytesThatMayStartWithAnAddressFragment(attachment.Payload),
+			Filename: attachment.Filename, ContentType: attachment.ContentType, Payload: aliases.redactBytes(attachment.Payload),
 		}))
 	}
 	event.Attachments = attachments
