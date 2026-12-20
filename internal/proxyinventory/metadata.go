@@ -56,25 +56,29 @@ func familyFeatures(program string) map[string]Feature {
 // -v prints its version and exits (normally with status 1); igmpproxy -h prints
 // help and its version. igmpproxy -v means verbosity and must not be used here.
 func Inspect(ctx context.Context, stateDir string) Inventory {
+	return inspectEveryAvailableProxyWithinItsOwnTimeout(ctx, stateDir, query)
+}
+
+func inspectEveryAvailableProxyWithinItsOwnTimeout(ctx context.Context, stateDir string, run queryCommand) Inventory {
 	inventory := Discover(stateDir)
 	for index := range inventory {
 		if inventory[index].Available {
-			inspectAvailableProxyWithinItsOwnTimeout(ctx, stateDir, &inventory[index])
+			inspectAvailableProxyWithinItsOwnTimeout(ctx, stateDir, &inventory[index], run)
 		}
 	}
 	return inventory
 }
 
-func inspectAvailableProxyWithinItsOwnTimeout(ctx context.Context, stateDir string, item *Proxy) {
+func inspectAvailableProxyWithinItsOwnTimeout(ctx context.Context, stateDir string, item *Proxy, run queryCommand) {
 	ctx, cancel := context.WithTimeout(ctx, perProxyInspectionTimeout)
 	defer cancel()
 	if inspectELF(item) {
-		inspectVersion(ctx, stateDir, item, query)
+		inspectVersion(ctx, stateDir, item, run)
 	} else {
 		item.MetadataErrors = append(item.MetadataErrors, "version query unavailable: information-only flag not identified in binary")
 	}
 	if item.Source == "system" {
-		inspectPackage(ctx, item, query)
+		inspectPackage(ctx, item, run)
 	}
 }
 
