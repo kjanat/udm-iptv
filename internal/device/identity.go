@@ -3,7 +3,10 @@ package device
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"regexp"
@@ -66,10 +69,28 @@ func NormalizeSysID(value string) string {
 	return value
 }
 
-// Inspect reads board files, /usr/lib/version, and ubnt-device-info when a field is missing.
-func Inspect(ctx context.Context) Hardware {
-	hw := hardwareFromFiles()
-	firmware, discovery := parseFirmwareLine(readBounded("/usr/lib/version", versionFileLimit))
+type boardIdentitySource struct {
+	path, boardKey, sysIDKey string
+}
+
+var boardIdentitySources = []boardIdentitySource{
+	{"/etc/board.info", "board.shortname", "board.sysid"},
+	{"/proc/ubnthal/system.info", "shortname", "systemid"},
+}
+
+const firmwareVersionPath = "/usr/lib/version"
+
+// Inspect reads board files, /usr/lib/version, and ubnt-device-info when a
+// field is missing. It skips an identity file it fails to read and returns
+// that read error with the fields of the other sources.
+func Inspect(ctx context.Context) (Hardware, error) {
+	return inspectHardware(ctx, boardIdentitySources, firmwareVersionPath)
+}
+
+func inspectHardware(ctx context.Context, sources []boardIdentitySource, versionPath string) (Hardware, error) {
+	hw, sourceErr := hardwareFromFiles(sources)
+	version, versionErr := readBounded(versionPath, versionFileLimit)
+	firmware, discovery := parseFirmwareLine(version)
 	if hw.Firmware == "" {
 		hw.Firmware = firmware
 	}
@@ -91,59 +112,81 @@ func Inspect(ctx context.Context) Hardware {
 		hw.SysID = NormalizeSysID(ubntDeviceInfo(ctx, "subsystem_id"))
 	}
 
-	return hw
+	return hw, errors.Join(sourceErr, versionErr)
 }
 
-func hardwareFromFiles() Hardware {
+func hardwareFromFiles(sources []boardIdentitySource) (Hardware, error) {
 	var hw Hardware
-	for _, source := range []struct {
-		path, board, sysid string
-	}{
-		{"/etc/board.info", "board.shortname", "board.sysid"},
-		{"/proc/ubnthal/system.info", "shortname", "systemid"},
-	} {
-		fields := readKeyValues(source.path)
+	var readErrs []error
+	for _, source := range sources {
+		fields, err := readKeyValues(source.path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			readErrs = append(readErrs, err)
+
+			continue
+		}
 		if hw.Board == "" {
-			hw.Board = strings.Trim(strings.TrimSpace(fields[source.board]), `"'`)
+			hw.Board = strings.Trim(strings.TrimSpace(fields[source.boardKey]), `"'`)
 		}
 		if hw.SysID == "" {
-			hw.SysID = NormalizeSysID(fields[source.sysid])
+			hw.SysID = NormalizeSysID(fields[source.sysIDKey])
 		}
 		if hw.Board != "" && hw.SysID != "" {
 			break
 		}
 	}
 
-	return hw
+	return hw, errors.Join(readErrs...)
 }
 
-func readKeyValues(path string) map[string]string {
+func readKeyValues(path string) (map[string]string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("open board identity: %w", err)
 	}
 	defer func() { _ = file.Close() }()
+	fields, err := parseKeyValues(file)
+	if err != nil {
+		return nil, fmt.Errorf("read board identity %s: %w", path, err)
+	}
+
+	return fields, nil
+}
+
+func parseKeyValues(reader io.Reader) (map[string]string, error) {
 	fields := map[string]string{}
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		key, value, found := strings.Cut(scanner.Text(), "=")
 		if found {
 			fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scan key=value lines: %w", err)
+	}
 
-	return fields
+	return fields, nil
 }
 
-func readBounded(path string, limit int) string {
+func readBounded(path string, limit int) (string, error) {
 	file, err := os.Open(path)
-	if err != nil {
-		return ""
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	data, _ := io.ReadAll(io.LimitReader(file, int64(limit)))
-	_ = file.Close()
+	if err != nil {
+		return "", fmt.Errorf("open firmware version: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)))
+	if err != nil {
+		return "", fmt.Errorf("read firmware version: %w", err)
+	}
 
-	return strings.TrimSpace(string(data))
+	return strings.TrimSpace(string(data)), nil
 }
 
 func parseFirmwareLine(line string) (string, string) {

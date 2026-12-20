@@ -157,12 +157,12 @@ func (application *Collector) Snapshot(ctx context.Context) (Snapshot, error) {
 	if stateDir == "" {
 		stateDir = filepath.Dir(application.ConfigPath)
 	}
-	hardware := device.Inspect(ctx)
+	hardware, hardwareErr := device.Inspect(ctx)
 	result := Snapshot{
 		Timestamp:  time.Now().UTC(),
 		Proxies:    proxyinventory.Inspect(ctx, stateDir),
 		Version:    application.Version,
-		System:     inspectSystem(os.DirFS("/"), hardware),
+		System:     inspectSystem(os.DirFS("/"), hardware, hardwareErr),
 		Config:     summarizeConfig(value),
 		Service:    inspectService(ctx),
 		Network:    inspectLink(network.Target(value)),

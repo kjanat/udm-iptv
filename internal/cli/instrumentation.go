@@ -22,8 +22,8 @@ const (
 
 func setTelemetryMetadata(ctx context.Context, reporter *telemetry.Reporter, value config.Config, version string) {
 	reporter.InspectProxies(ctx)
-	hw := device.Inspect(ctx)
-	reporter.SetMetadata(hw.Board, hw.Firmware, hw.Discovery, hw.SysID, value.Proxy.Program, value.Profile)
+	hw, hardwareErr := device.Inspect(ctx)
+	setHardwareMetadata(ctx, reporter, value, hw, hardwareErr)
 	record, err := installer.QueryPackage(ctx)
 	if err != nil {
 		return
@@ -34,6 +34,13 @@ func setTelemetryMetadata(ctx context.Context, reporter *telemetry.Reporter, val
 	}
 	if reporter.SetInstallation(packageVersion) {
 		reporter.Warn(ctx, fmt.Sprintf("dpkg records udm-iptv %s while %s runs; udm-iptv upgrade reinstalls the package", packageVersion, version))
+	}
+}
+
+func setHardwareMetadata(ctx context.Context, reporter *telemetry.Reporter, value config.Config, hw device.Hardware, hardwareErr error) {
+	reporter.SetMetadata(hw.Board, hw.Firmware, hw.Discovery, hw.SysID, value.Proxy.Program, value.Profile)
+	if hardwareErr != nil {
+		reporter.Warn(ctx, "read device identity: "+hardwareErr.Error())
 	}
 }
 

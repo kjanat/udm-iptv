@@ -34,8 +34,9 @@ type unitEvidence struct {
 	Errors     map[string]string          `json:"errors,omitempty"`
 }
 
-func inspectSystem(root fs.FS, hardware device.Hardware) systemInfo {
+func inspectSystem(root fs.FS, hardware device.Hardware, hardwareErr error) systemInfo {
 	value := systemInfo{Board: hardware.Board, SysID: hardware.SysID, Firmware: hardware.Firmware, Discovery: hardware.Discovery}
+	recordCollectionError(&value.Errors, "hardware", hardwareErr)
 	var kernel unix.Utsname
 	if err := unix.Uname(&kernel); err == nil {
 		value.Kernel = strings.Join([]string{unix.ByteSliceToString(kernel.Sysname[:]), unix.ByteSliceToString(kernel.Release[:]), unix.ByteSliceToString(kernel.Version[:]), unix.ByteSliceToString(kernel.Machine[:])}, " ")

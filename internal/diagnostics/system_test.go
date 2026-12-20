@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,11 +12,13 @@ import (
 	"github.com/kjanat/udm-iptv/internal/device"
 )
 
+var errBoardIdentityScanFixture = errors.New("read board identity /etc/board.info: scan key=value lines: bufio.Scanner: token too long")
+
 func TestSystemEvidenceRetainsFirmwareConfigAndServiceOutcome(t *testing.T) {
 	t.Parallel()
 	const rawVersion = "UDMPRO.al324.v6.0.7.abcdef0.260901.1234\n"
 	hardware := device.Hardware{Board: "UDMPRO", SysID: "ea15", Firmware: "6.0.7", Discovery: strings.TrimSpace(rawVersion)}
-	system := inspectSystem(fstest.MapFS{"usr/lib/version": {Data: []byte(rawVersion)}}, hardware)
+	system := inspectSystem(fstest.MapFS{"usr/lib/version": {Data: []byte(rawVersion)}}, hardware, nil)
 	if system.Version != rawVersion || system.Kernel == "" || len(system.Errors) != 0 {
 		t.Fatalf("system evidence lost: %+v", system)
 	}
@@ -41,12 +44,15 @@ func TestSystemEvidenceRetainsFirmwareConfigAndServiceOutcome(t *testing.T) {
 
 func TestUnreadableSystemEvidenceKeepsError(t *testing.T) {
 	t.Parallel()
-	system := inspectSystem(deniedSysfs{}, device.Hardware{})
+	system := inspectSystem(deniedSysfs{}, device.Hardware{}, errBoardIdentityScanFixture)
 	if system.Errors["version"] == "" {
 		t.Fatal("lost firmware read error")
 	}
+	if system.Errors["hardware"] != errBoardIdentityScanFixture.Error() {
+		t.Fatalf("lost board identity read error: %v", system.Errors)
+	}
 	value := Snapshot{System: system, Service: serviceStatus{Units: []unitEvidence{{Name: restoreUnit, Errors: map[string]string{"systemd": "D-Bus access denied"}}}}}
-	assertDiagnosticDetails(t, RenderSnapshot(value), "permission denied", "usr/lib/version", "D-Bus access denied", "Generated proxy configuration: unavailable")
+	assertDiagnosticDetails(t, RenderSnapshot(value), "permission denied", "usr/lib/version", errBoardIdentityScanFixture.Error(), "D-Bus access denied", "Generated proxy configuration: unavailable")
 }
 
 func TestRecentJournalRequestsBothUnitsAndPreservesPartialEvidence(t *testing.T) {

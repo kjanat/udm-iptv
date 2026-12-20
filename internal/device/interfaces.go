@@ -388,7 +388,9 @@ func defaultRouteInterface(reader io.Reader) string {
 
 // Board returns this device's short board name, or "" when undetectable.
 func Board() string {
-	return hardwareFromFiles().Board
+	hardware, _ := hardwareFromFiles(boardIdentitySources)
+
+	return hardware.Board
 }
 
 func downstreamInterfaces(board string) []string {
