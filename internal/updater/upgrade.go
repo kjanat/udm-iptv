@@ -176,7 +176,7 @@ func (application *Upgrader) describe(candidate upgradeCandidate, plan upgradePl
 		return writef(application.Out, "Would download %s and install the package.\n", assets.name)
 	}
 
-	return writef(application.Out, "Would download %s, replace %s and restart udm-iptv.service.\n", assets.name, installedTarget(application.StateDir))
+	return writef(application.Out, "Would download %s and run its install step, which replaces %s, rewrites the service files and restarts udm-iptv.service.\n", assets.name, installedTarget(application.StateDir))
 }
 
 func (application *Upgrader) prepare(ctx context.Context, options UpgradeOptions) (upgradeCandidate, upgradePlan, error) {
@@ -290,15 +290,39 @@ func planInstallationPath(running, candidate string, record installer.PackageRec
 	return plan, nil
 }
 
-// applyStandaloneRelease replaces the executable this program installed.
-func (application *Upgrader) applyStandaloneRelease(ctx context.Context, candidate upgradeCandidate) (result error) {
+// applyStandaloneRelease downloads the new executable under the operation
+// lock, then runs its install step, which takes the lock again and rolls the
+// installation back when it fails.
+func (application *Upgrader) applyStandaloneRelease(ctx context.Context, candidate upgradeCandidate) error {
+	directory, err := os.MkdirTemp("", "udm-iptv-upgrade-*")
+	if err != nil {
+		return fmt.Errorf("create upgrade download directory: %w", err)
+	}
+	defer removeAllIgnoringError(directory)
+	executable, err := application.downloadStandaloneRelease(ctx, candidate, directory)
+	if err != nil {
+		return err
+	}
+
+	return application.runInstallStepOfTheNewRelease(ctx, executable, candidate.version)
+}
+
+func (application *Upgrader) downloadStandaloneRelease(ctx context.Context, candidate upgradeCandidate, directory string) (_ string, result error) {
 	release, err := installer.AcquireLock(application.StateDir)
 	if err != nil {
-		return fmt.Errorf("lock standalone upgrade: %w", err)
+		return "", fmt.Errorf("lock standalone upgrade: %w", err)
 	}
 	defer func() { result = errors.Join(result, release()) }()
+	candidate.stateDir = application.StateDir
+	assets, err := candidateAssets(candidate, false)
+	if err != nil {
+		return "", err
+	}
+	if err := writef(application.Out, "Downloading udm-iptv %s...\n", candidate.version); err != nil {
+		return "", err
+	}
 
-	return application.applyRelease(ctx, candidate)
+	return application.fetchAsset()(ctx, candidate, directory, assets.name, assets.url, assets.checksumURL, filemode.Executable)
 }
 
 // applyPackageRelease hands a dpkg-tracked installation its new package, so
@@ -491,28 +515,6 @@ func newestPublishedRelease(releases []*github.RepositoryRelease) *github.Reposi
 	}
 
 	return nil
-}
-
-func (application *Upgrader) applyRelease(ctx context.Context, candidate upgradeCandidate) error {
-	candidate.stateDir = application.StateDir
-	assets, err := candidateAssets(candidate, false)
-	if err != nil {
-		return err
-	}
-	directory, err := os.MkdirTemp("", "udm-iptv-upgrade-*")
-	if err != nil {
-		return fmt.Errorf("create upgrade download directory: %w", err)
-	}
-	defer removeAllIgnoringError(directory)
-	if err := writef(application.Out, "Downloading udm-iptv %s...\n", candidate.version); err != nil {
-		return err
-	}
-	binaryPath, err := application.fetchAsset()(ctx, candidate, directory, assets.name, assets.url, assets.checksumURL, filemode.Executable)
-	if err != nil {
-		return err
-	}
-
-	return activateUpgrade(ctx, binaryPath, installedTarget(application.StateDir), candidate.version, systemUpgradeActions(application.Restart))
 }
 
 func downloadVerifiedAsset(ctx context.Context, candidate upgradeCandidate, directory, assetName, assetURL, checksumURL string, mode os.FileMode) (string, error) {
@@ -899,14 +901,13 @@ func verifyChecksum(binaryPath, checksumPath, assetName string) error {
 // MajorVersionChangeConfirmation asks the user whether to install a release with a higher major version.
 type MajorVersionChangeConfirmation func(ctx context.Context, runningVersion, candidateVersion string) (bool, error)
 
-// Upgrader downloads verified releases and rolls back failed activation.
+// Upgrader downloads verified releases and installs them.
 type Upgrader struct {
-	Version, StateDir         string
-	Out, Err                  io.Writer
-	Restart                   func(context.Context, bool) error
-	ConfirmMajorVersionChange MajorVersionChangeConfirmation
-	packages                  packageCommands
-	fetch                     assetFetcher
-	installed                 func(string) bool
-	resolve                   func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error)
+	Version, ConfigPath, StateDir string
+	Out, Err                      io.Writer
+	ConfirmMajorVersionChange     MajorVersionChangeConfirmation
+	packages                      packageCommands
+	fetch                         assetFetcher
+	installed                     func(string) bool
+	resolve                       func(context.Context, UpgradeOptions, releaseChannel) (upgradeCandidate, error)
 }

@@ -346,11 +346,6 @@ func TestPackageManagedUpgradeInstallsThePackage(t *testing.T) {
 	upgrader := &Upgrader{
 		Version: "5.0.1", StateDir: "/data/udm-iptv", Out: &out, Err: &errOut,
 		installed: func(string) bool { return true },
-		Restart: func(context.Context, bool) error {
-			t.Fatal("a package upgrade restarted the service itself")
-
-			return nil
-		},
 		packages: packageCommands{
 			record: func(context.Context) (installer.PackageRecord, error) {
 				return installer.PackageRecord{Status: "installed", Version: "5.0.1"}, nil
@@ -534,7 +529,7 @@ func TestDryRunDescribesThePlanWithoutInstalling(t *testing.T) {
 		want    string
 	}{
 		"package":    {"5.0.0-preview.5", installer.PackageRecord{Status: "installed", Version: "5.0.0~preview.5"}, "Would download " + packageAssetName() + " and install the package.\n"},
-		"standalone": {"5.0.0-preview.5", installer.PackageRecord{}, "Would download " + standaloneAssetName() + ", replace /data/udm-iptv/bin/udm-iptv and restart udm-iptv.service.\n"},
+		"standalone": {"5.0.0-preview.5", installer.PackageRecord{}, "Would download " + standaloneAssetName() + " and run its install step, which replaces /data/udm-iptv/bin/udm-iptv, rewrites the service files and restarts udm-iptv.service.\n"},
 		"up to date": {"5.0.0-preview.6", installer.PackageRecord{}, "udm-iptv 5.0.0-preview.6 is already installed. Use --force to reinstall.\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -549,7 +544,6 @@ func TestDryRunDescribesThePlanWithoutInstalling(t *testing.T) {
 					}
 					return candidate, nil
 				},
-				Restart: func(context.Context, bool) error { t.Fatal("dry run restarted service"); return nil },
 				packages: packageCommands{
 					record: func(context.Context) (installer.PackageRecord, error) { return test.record, nil },
 					install: func(context.Context, string, bool, io.Writer, io.Writer) error {

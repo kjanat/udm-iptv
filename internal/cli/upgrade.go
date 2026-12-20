@@ -42,7 +42,7 @@ func (application *Application) upgradeCommand() *cobra.Command {
 }
 
 func (application *Application) upgrader() *updater.Upgrader {
-	upgrader := &updater.Upgrader{Version: application.Version, StateDir: application.StateDir, Out: application.Out, Err: application.Err, Restart: application.restart}
+	upgrader := &updater.Upgrader{Version: application.Version, ConfigPath: application.ConfigPath, StateDir: application.StateDir, Out: application.Out, Err: application.Err}
 	if inputIsInteractiveTerminal(application.In) {
 		upgrader.ConfirmMajorVersionChange = application.confirmMajorVersionChange
 	}

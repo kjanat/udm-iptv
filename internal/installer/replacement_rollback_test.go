@@ -75,21 +75,29 @@ func assertReplacedInstallationRestored(t *testing.T, layout firstInstallationTe
 
 func TestFailedReplacementRestoresTheInstallationAndExplainsTheExecutable(t *testing.T) {
 	t.Parallel()
+	healthCheck := "Wait for stable proxy readiness"
 	for name, scenario := range map[string]struct {
 		packageRecord      PackageRecord
 		previousExecutable string
 		restoredExecutable string
+		failingStage       string
 		failureNotice      error
 	}{
 		"dpkg owns the installation and the preinst saved no copy": {
-			packageRecord: installedPackageRecord, restoredExecutable: "installed v5",
+			packageRecord: installedPackageRecord, restoredExecutable: "installed v5", failingStage: healthCheck,
 			failureNotice: errRecoveryRestoresThePackagedExecutable,
 		},
 		"dpkg upgraded the installation and the preinst saved a copy": {
-			packageRecord: installedPackageRecord, previousExecutable: "older v5", restoredExecutable: "older v5",
+			packageRecord: installedPackageRecord, previousExecutable: "older v5", restoredExecutable: "older v5", failingStage: healthCheck,
 			failureNotice: errPackageRecordAhead,
 		},
-		"a standalone installation": {restoredExecutable: "installed v5"},
+		"a standalone installation fails its health check": {restoredExecutable: "installed v5", failingStage: healthCheck},
+		"a standalone installation fails to write its files": {
+			restoredExecutable: "installed v5", failingStage: "Write service, links, tmpfiles rule and shell completion",
+		},
+		"a standalone installation fails to activate": {
+			restoredExecutable: "installed v5", failingStage: "Reload systemd, enable and restart service",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -98,7 +106,7 @@ func TestFailedReplacementRestoresTheInstallationAndExplainsTheExecutable(t *tes
 			if scenario.previousExecutable != "" {
 				writeRecoveryFixture(t, layout.previousExecutable, scenario.previousExecutable, filemode.PrivateFile)
 			}
-			backend := newReplacementTestBackend(t, layout, scenario.packageRecord, "Wait for stable proxy readiness")
+			backend := newReplacementTestBackend(t, layout, scenario.packageRecord, scenario.failingStage)
 			err := layout.replacementPlan().Execute(t.Context(), backend)
 			if !errors.Is(err, errInjectedPlanStep) || errors.Is(err, errFirstInstallationRolledBack) {
 				t.Fatalf("error: %v", err)

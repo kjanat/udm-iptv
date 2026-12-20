@@ -1,219 +1,142 @@
 package updater
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
-	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kjanat/udm-iptv/internal/atomicfile"
+	"github.com/kjanat/udm-iptv/internal/filemode"
+	"github.com/kjanat/udm-iptv/internal/installer"
 )
 
-var (
-	errInjectedStep        = errors.New("injected")
-	errInjectedHealthCheck = errors.New("health check failed")
+const (
+	unitOfTheInstalledRelease = "[Service]\nExecStart=old\n"
+	unitOfTheNewRelease       = "[Service]\nExecStart=new\nKillMode=mixed\n"
+
+	installStepSucceeds        = ""
+	installStepFails           = "fail"
+	installStepAwaitsTerminate = "await-termination"
+
+	installStepFailureMessage = "the new service failed its health check, and the previous installation was restored"
 )
 
-type upgradeRecorder struct {
-	t        *testing.T
-	calls    []string
-	files    map[string]string
-	failures map[string]error
-	restarts int
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "install" {
+		os.Exit(runInstallStepOfTheFakeNewRelease(os.Args[1:]))
+	}
+	os.Exit(m.Run())
 }
 
-func newUpgradeRecorder(t *testing.T, fail []string) *upgradeRecorder {
+type fakeReleaseLayout struct {
+	stateDir, configPath, unit, outcome, invocation, ready, terminated string
+}
+
+func fakeReleaseLayoutUnder(root string) fakeReleaseLayout {
+	return fakeReleaseLayout{
+		stateDir:   filepath.Join(root, "data", "udm-iptv"),
+		configPath: filepath.Join(root, "data", "udm-iptv", "config.json"),
+		unit:       filepath.Join(root, "etc", "systemd", "system", "udm-iptv.service"),
+		outcome:    filepath.Join(root, "outcome"),
+		invocation: filepath.Join(root, "invocation"),
+		ready:      filepath.Join(root, "ready"),
+		terminated: filepath.Join(root, "terminated"),
+	}
+}
+
+func newFakeReleaseLayout(t *testing.T, outcome string) fakeReleaseLayout {
 	t.Helper()
-	recorder := &upgradeRecorder{t: t, files: map[string]string{"source": "new", "target": "old"}, failures: make(map[string]error)}
-	for _, name := range fail {
-		recorder.failures[name] = fmt.Errorf("%w %s", errInjectedStep, name)
-	}
-
-	return recorder
-}
-
-func (r *upgradeRecorder) step(name string) error {
-	r.calls = append(r.calls, name)
-
-	return r.failures[name]
-}
-
-func (r *upgradeRecorder) backup(target string) (string, error) {
-	if err := r.step("backup"); err != nil {
-		return "", err
-	}
-	r.files["backup"] = r.files[target]
-
-	return "backup", nil
-}
-
-func (r *upgradeRecorder) copy(source, target string) error {
-	name := "install"
-	if source == "backup" {
-		name = "restore"
-	}
-	if err := r.step(name); err != nil {
-		return err
-	}
-	r.files[target] = r.files[source]
-
-	return nil
-}
-
-func (r *upgradeRecorder) restart(_ context.Context, healthy bool) error {
-	if !healthy {
-		r.t.Fatal("restart omitted health verification")
-	}
-	r.restarts++
-	if r.restarts == 1 {
-		return r.step("activate")
-	}
-
-	return r.step("recover")
-}
-
-func (r *upgradeRecorder) remove(name string) error {
-	if err := r.step("cleanup"); err != nil {
-		return err
-	}
-	delete(r.files, name)
-
-	return nil
-}
-
-func (r *upgradeRecorder) actions() upgradeActions {
-	return upgradeActions{backup: r.backup, copy: r.copy, restart: r.restart, remove: r.remove}
-}
-
-func (r *upgradeRecorder) assertCauses(err error) {
-	r.t.Helper()
-	for _, cause := range r.failures {
-		if !errors.Is(err, cause) {
-			r.t.Fatalf("lost cause %v: %v", cause, err)
-		}
-	}
-	if len(r.failures) == 0 && err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-func TestUpgradeFailureBoundaries(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		fail   []string
-		want   []string
-		backup bool
-		target string
-	}{
-		{"success", nil, []string{"backup", "install", "activate", "cleanup"}, false, "new"},
-		{"backup", []string{"backup"}, []string{"backup"}, false, "old"},
-		{"install", []string{"install"}, []string{"backup", "install"}, true, "old"},
-		{"rollback", []string{"activate"}, []string{"backup", "install", "activate", "restore", "recover", "cleanup"}, false, "old"},
-		{"restore", []string{"activate", "restore"}, []string{"backup", "install", "activate", "restore"}, true, "new"},
-		{"recover", []string{"activate", "recover"}, []string{"backup", "install", "activate", "restore", "recover"}, true, "old"},
-		{"cleanup", []string{"cleanup"}, []string{"backup", "install", "activate", "cleanup"}, true, "new"},
+	layout := fakeReleaseLayoutUnder(t.TempDir())
+	for path, contents := range map[string]string{
+		installedTarget(layout.stateDir): "old executable",
+		layout.unit:                      unitOfTheInstalledRelease,
+		layout.outcome:                   outcome,
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			recorder := newUpgradeRecorder(t, test.fail)
-			err := activateUpgrade(t.Context(), "source", "target", "next", recorder.actions())
-			recorder.assertCauses(err)
-			if !reflect.DeepEqual(recorder.calls, test.want) || recorder.files["target"] != test.target {
-				t.Fatalf("calls=%v files=%v", recorder.calls, recorder.files)
-			}
-			_, retained := recorder.files["backup"]
-			if retained != test.backup {
-				t.Fatalf("backup retained=%t, want %t", retained, test.backup)
-			}
-			if retained && (err == nil || !strings.Contains(err.Error(), "backup")) {
-				t.Fatalf("missing recovery location: %v", err)
-			}
-		})
-	}
-}
-
-func TestRollbackSurvivesCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	restarts := 0
-	actions := upgradeActions{
-		backup: func(string) (string, error) { return "backup", nil },
-		copy:   func(string, string) error { return nil },
-		remove: func(string) error { return nil },
-		restart: func(ctx context.Context, _ bool) error {
-			restarts++
-			if restarts == 1 {
-				cancel()
-				return ctx.Err()
-			}
-			deadline, ok := ctx.Deadline()
-			if ctx.Err() != nil || !ok || time.Until(deadline) > time.Minute || time.Until(deadline) <= 0 {
-				t.Fatal("rollback did not receive an independent bounded context")
-			}
-			return nil
-		},
-	}
-	if err := activateUpgrade(ctx, "source", "target", "next", actions); !errors.Is(err, context.Canceled) || restarts != 2 {
-		t.Fatalf("rollback: restarts=%d error=%v", restarts, err)
-	}
-	if err := activateUpgrade(ctx, "source", "target", "next", upgradeActions{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled upgrade: %v", err)
-	}
-}
-
-func TestBackupExecutablePreservesExistingRecoveryCopies(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "udm-iptv")
-	if err := atomicfile.Write(target, []byte("old binary"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	first, err := backupExecutable(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := backupExecutable(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first == second {
-		t.Fatal("overwrote existing recovery copy")
-	}
-	for _, name := range []string{first, second} {
-		data, err := os.ReadFile(name)
-		if err != nil || string(data) != "old binary" {
-			t.Fatalf("recovery copy %s: %v", name, err)
-		}
-	}
-}
-
-func TestCancelledUpgradeRetainsCompletedBackup(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	err := activateUpgrade(ctx, "source", "target", "next", upgradeActions{
-		backup: func(string) (string, error) {
-			cancel()
-			return "recovery-copy", nil
-		},
-	})
-	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "recovery-copy") {
-		t.Fatalf("missing retained backup after cancellation: %v", err)
-	}
-}
-
-func upgradeFixture(t *testing.T) (string, string, string) {
-	t.Helper()
-	directory := t.TempDir()
-	source, target := filepath.Join(directory, "download"), filepath.Join(directory, "udm-iptv")
-	for name, content := range map[string]string{source: "new", target: "old"} {
-		if err := atomicfile.Write(name, []byte(content), 0o755); err != nil {
+		if err := atomicfile.Write(path, []byte(contents), filemode.Executable); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	return directory, source, target
+	return layout
+}
+
+func runInstallStepOfTheFakeNewRelease(arguments []string) int {
+	stateDir := os.Getenv("UDM_IPTV_STATE_DIR")
+	layout := fakeReleaseLayoutUnder(filepath.Dir(filepath.Dir(stateDir)))
+	release, err := installer.AcquireLock(stateDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 3
+	}
+	defer func() { _ = release() }()
+	invocation := strings.Join(arguments, " ") + "\n" + os.Getenv("UDM_IPTV_CONFIG") + "\n"
+	if err := atomicfile.Write(layout.invocation, []byte(invocation), filemode.PrivateFile); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 4
+	}
+	outcome, err := os.ReadFile(layout.outcome)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 4
+	}
+	switch string(outcome) {
+	case installStepFails:
+		fmt.Fprintln(os.Stderr, installStepFailureMessage)
+		return 1
+	case installStepAwaitsTerminate:
+		return awaitTermination(layout)
+	}
+	if err := atomicfile.Write(layout.unit, []byte(unitOfTheNewRelease), filemode.SharedFile); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 4
+	}
+
+	return 0
+}
+
+func awaitTermination(layout fakeReleaseLayout) int {
+	terminate := make(chan os.Signal, 1)
+	signal.Notify(terminate, syscall.SIGTERM)
+	if err := atomicfile.Write(layout.ready, nil, filemode.PrivateFile); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 4
+	}
+	select {
+	case <-terminate:
+	case <-time.After(time.Minute):
+		return 5
+	}
+	if err := atomicfile.Write(layout.terminated, nil, filemode.PrivateFile); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 4
+	}
+
+	return 1
+}
+
+func fakeNewReleaseUpgrader(t *testing.T, layout fakeReleaseLayout, out, errOut io.Writer) Upgrader {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return Upgrader{
+		ConfigPath: layout.configPath, StateDir: layout.stateDir, Out: out, Err: errOut,
+		fetch: func(context.Context, upgradeCandidate, string, string, string, string, os.FileMode) (string, error) {
+			return executable, nil
+		},
+	}
 }
 
 func assertContent(t *testing.T, path, want string) {
@@ -224,41 +147,73 @@ func assertContent(t *testing.T, path, want string) {
 	}
 }
 
-func TestActivationWithFilesystem(t *testing.T) {
-	for _, test := range []struct {
-		name                    string
-		failFirst, failRecovery bool
-		fails                   bool
-		installed               string
-		backups                 int
-	}{
-		{"healthy", false, false, false, "new", 0},
-		{"rollback", true, false, true, "old", 0},
-		{"recovery-failure", true, true, true, "old", 1},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			directory, source, target := upgradeFixture(t)
-			restarts := 0
-			actions := systemUpgradeActions(func(context.Context, bool) error {
-				restarts++
-				if restarts == 1 && test.failFirst || restarts > 1 && test.failRecovery {
-					return errInjectedHealthCheck
-				}
+func assertOperationLockFree(t *testing.T, stateDir string) {
+	t.Helper()
+	release, err := installer.AcquireLock(stateDir)
+	if err != nil {
+		t.Fatalf("the upgrade held the operation lock after it finished: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+}
 
-				return nil
-			})
-			err := activateUpgrade(t.Context(), source, target, "next", actions)
-			if (err != nil) != test.fails {
-				t.Fatalf("activation outcome: %v", err)
+func TestStandaloneUpgradeRunsTheInstallStepOfTheNewRelease(t *testing.T) {
+	t.Parallel()
+	layout := newFakeReleaseLayout(t, installStepSucceeds)
+	var out bytes.Buffer
+	upgrader := fakeNewReleaseUpgrader(t, layout, &out, io.Discard)
+	if err := upgrader.applyStandaloneRelease(t.Context(), lockCandidate()); err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, layout.unit, unitOfTheNewRelease)
+	assertContent(t, layout.invocation, "install --force --non-interactive\n"+layout.configPath+"\n")
+	assertOperationLockFree(t, layout.stateDir)
+	if !strings.Contains(out.String(), "Downloading udm-iptv 5.0.1...") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestStandaloneUpgradeReportsAFailedInstallStep(t *testing.T) {
+	t.Parallel()
+	layout := newFakeReleaseLayout(t, installStepFails)
+	var errOut bytes.Buffer
+	upgrader := fakeNewReleaseUpgrader(t, layout, io.Discard, &errOut)
+	err := upgrader.applyStandaloneRelease(t.Context(), lockCandidate())
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(err.Error(), "udm-iptv 5.0.1") {
+		t.Fatalf("error: %v", err)
+	}
+	if !strings.Contains(errOut.String(), installStepFailureMessage) {
+		t.Fatalf("the install step's report did not reach the user: %q", errOut.String())
+	}
+	assertContent(t, layout.unit, unitOfTheInstalledRelease)
+	assertOperationLockFree(t, layout.stateDir)
+}
+
+func TestCancelledStandaloneUpgradeLetsTheInstallStepRollBack(t *testing.T) {
+	t.Parallel()
+	layout := newFakeReleaseLayout(t, installStepAwaitsTerminate)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for {
+			if _, err := os.Stat(layout.ready); err == nil {
+				cancel()
+				return
 			}
-			assertContent(t, target, test.installed)
-			backups, err := filepath.Glob(filepath.Join(directory, ".udm-iptv.previous-*"))
-			if err != nil || len(backups) != test.backups {
-				t.Fatalf("recovery copies: %v: %v", backups, err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
 			}
-			for _, backup := range backups {
-				assertContent(t, backup, "old")
-			}
-		})
+		}
+	}()
+	upgrader := fakeNewReleaseUpgrader(t, layout, io.Discard, io.Discard)
+	if err := upgrader.applyStandaloneRelease(ctx, lockCandidate()); err == nil {
+		t.Fatal("a cancelled upgrade succeeded")
+	}
+	if _, err := os.Stat(layout.terminated); err != nil {
+		t.Fatalf("the install step was killed before it could roll back: %v", err)
 	}
 }
