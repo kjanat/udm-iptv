@@ -62,8 +62,8 @@ func committedAttestedArtifactDigest(t *testing.T) string {
 	return digest
 }
 
-func committedAttestationCandidate(owner, repository, tag string) upgradeCandidate {
-	return upgradeCandidate{owner: owner, repository: repository, release: &github.RepositoryRelease{TagName: new(tag)}}
+func committedAttestationCandidate(owner, repository, tag, releaseTagCommit string) upgradeCandidate {
+	return upgradeCandidate{owner: owner, repository: repository, release: &github.RepositoryRelease{TagName: new(tag)}, releaseTagCommit: releaseTagCommit}
 }
 
 func verifyUnderProductionAttestationPolicy(t *testing.T, trustedMaterial root.TrustedMaterial, attestation *bundle.Bundle, candidate upgradeCandidate, digest string) error {
@@ -114,7 +114,7 @@ func TestCommittedReleaseAttestationVerifiesUnderProductionPolicy(t *testing.T) 
 	t.Parallel()
 	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
 	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
-	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
 	if err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t)); err != nil {
 		t.Fatalf("the %s attestation of %s must verify: %v", committedAttestationReleaseTag, committedAttestationArtifactName, err)
 	}
@@ -124,7 +124,7 @@ func TestCommittedReleaseAttestationRejectsTamperedArtifactDigest(t *testing.T) 
 	t.Parallel()
 	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
 	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
-	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
 	digest := committedAttestedArtifactDigest(t)
 	flipped := "0"
 	if strings.HasSuffix(digest, "0") {
@@ -141,9 +141,10 @@ func TestCommittedReleaseAttestationRejectsForeignSignerIdentity(t *testing.T) {
 	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
 	digest := committedAttestedArtifactDigest(t)
 	for name, candidate := range map[string]upgradeCandidate{
-		"another repository":              committedAttestationCandidate("sigstore", "sigstore", committedAttestationReleaseTag),
-		"another owner of the repository": committedAttestationCandidate("attacker", "udm-iptv", committedAttestationReleaseTag),
-		"another release tag":             committedAttestationCandidate("kjanat", "udm-iptv", "v5.0.0-preview.12"),
+		"another repository":              committedAttestationCandidate("sigstore", "sigstore", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit),
+		"another owner of the repository": committedAttestationCandidate("attacker", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit),
+		"another release tag":             committedAttestationCandidate("kjanat", "udm-iptv", "v5.0.0-preview.12", recordedGitHubReleaseTagCommit),
+		"another commit than the tag's":   committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, previousGitHubReleaseTagCommit),
 	} {
 		attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
 		err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, digest)
@@ -163,7 +164,7 @@ func TestCommittedReleaseAttestationRequiresTransparencyLogEntry(t *testing.T) {
 	materialWithoutTransparencyLogEntry := replaceJSONObjectField(t, jsonObjectField(t, committedBundle, "verificationMaterial"), "tlogEntries", json.RawMessage(`[]`))
 	withoutTransparencyLogEntry := replaceJSONObjectField(t, committedBundle, "verificationMaterial", materialWithoutTransparencyLogEntry)
 	attestation := parseCommittedAttestationBundle(t, withoutTransparencyLogEntry)
-	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
 	err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t))
 	if err == nil {
 		t.Fatal("a bundle without a transparency log entry must not verify")
@@ -178,7 +179,7 @@ func TestCommittedReleaseAttestationRequiresSignedCertificateTimestamp(t *testin
 	withoutCertificateTransparencyLogs := replaceJSONObjectField(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath), "ctlogs", json.RawMessage(`[]`))
 	trustedRoot := parseCommittedSigstoreTrustedRoot(t, withoutCertificateTransparencyLogs)
 	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
-	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag)
+	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
 	err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t))
 	if err == nil {
 		t.Fatal("a certificate without a trusted signed certificate timestamp must not verify")

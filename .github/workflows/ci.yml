@@ -15,9 +15,16 @@ jobs:
     with: { release: "${{ inputs.release == true }}" }
 
   test:
-    name: Go tests
-    runs-on: ubuntu-latest
+    name: Go tests (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, packages: ./... }
+          # The router runs arm64, where wazero compiles the git-remote-refs component with its arm64 backend.
+          - { runner: ubuntu-24.04-arm, packages: ./internal/updater }
     steps:
       - &Checkout
         name: Checkout Sources
@@ -28,7 +35,8 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod, cache-dependency-path: go.sum }
       - name: Test Go
-        run: go test -race ./...
+        env: { PACKAGES: "${{ matrix.packages }}" }
+        run: go test -race "${PACKAGES}"
 
   actionlint:
     name: Lint GitHub Actions workflows

@@ -413,12 +413,13 @@ func (application *Upgrader) fetchAsset() assetFetcher {
 type assetFetcher func(ctx context.Context, candidate upgradeCandidate, directory, assetName, assetURL, checksumURL string, mode os.FileMode) (string, error)
 
 type upgradeCandidate struct {
-	client     *http.Client
-	release    *github.RepositoryRelease
-	owner      string
-	repository string
-	version    string
-	stateDir   string
+	client           *http.Client
+	release          *github.RepositoryRelease
+	releaseTagCommit string
+	owner            string
+	repository       string
+	version          string
+	stateDir         string
 }
 
 func resolveUpgrade(ctx context.Context, options UpgradeOptions, channel releaseChannel) (upgradeCandidate, error) {
@@ -435,13 +436,18 @@ func resolveUpgrade(ctx context.Context, options UpgradeOptions, channel release
 	if err != nil {
 		return upgradeCandidate{}, err
 	}
+	releaseTagCommit, err := resolveReleaseTagCommitThroughGitSmartHTTP(ctx, client, githubGitRepositoryCloneURL(owner, repository), release.GetTagName())
+	if err != nil {
+		return upgradeCandidate{}, err
+	}
 
 	return upgradeCandidate{
-		client:     client,
-		release:    release,
-		owner:      owner,
-		repository: repository,
-		version:    strings.TrimPrefix(release.GetTagName(), "v"),
+		client:           client,
+		release:          release,
+		releaseTagCommit: releaseTagCommit,
+		owner:            owner,
+		repository:       repository,
+		version:          strings.TrimPrefix(release.GetTagName(), "v"),
 	}, nil
 }
 
@@ -612,6 +618,9 @@ const releaseWorkflow = ".github/workflows/release.yml"
 // for the candidate's own tag, so a correctly signed asset from another
 // release does not verify for this one.
 func workflowIdentity(candidate upgradeCandidate) (verify.CertificateIdentity, error) {
+	if candidate.releaseTagCommit == "" {
+		return verify.CertificateIdentity{}, fmt.Errorf("%w %s", errReleaseTagCommitUnresolved, candidate.release.GetTagName())
+	}
 	slug := regexp.QuoteMeta(candidate.owner + "/" + candidate.repository)
 	tag := regexp.QuoteMeta(candidate.release.GetTagName())
 	san, err := verify.NewSANMatcher("", `^https://github\.com/`+slug+`/`+regexp.QuoteMeta(releaseWorkflow)+`@refs/tags/`+tag+`$`)
@@ -623,7 +632,8 @@ func workflowIdentity(candidate upgradeCandidate) (verify.CertificateIdentity, e
 		return verify.CertificateIdentity{}, fmt.Errorf("build attestation issuer matcher: %w", err)
 	}
 	identity, err := verify.NewCertificateIdentity(san, issuer, certificate.Extensions{
-		SourceRepositoryURI: "https://github.com/" + candidate.owner + "/" + candidate.repository,
+		SourceRepositoryURI:    "https://github.com/" + candidate.owner + "/" + candidate.repository,
+		SourceRepositoryDigest: candidate.releaseTagCommit,
 	})
 	if err != nil {
 		return verify.CertificateIdentity{}, fmt.Errorf("build attestation identity: %w", err)

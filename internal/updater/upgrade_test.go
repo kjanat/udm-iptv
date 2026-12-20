@@ -72,20 +72,25 @@ func TestFileDigestMatchesSHA256(t *testing.T) {
 func TestWorkflowIdentityBindsToReleaseTagWorkflow(t *testing.T) {
 	t.Parallel()
 	release := &github.RepositoryRelease{TagName: new("v4.3.0")}
-	identity, err := workflowIdentity(upgradeCandidate{owner: "kjanat", repository: "udm-iptv", release: release})
+	const releaseTagCommit = "1111111111111111111111111111111111111111"
+	identity, err := workflowIdentity(upgradeCandidate{owner: "kjanat", repository: "udm-iptv", release: release, releaseTagCommit: releaseTagCommit})
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer := func(san, issuer, source string) certificate.Summary {
-		extensions := certificate.Extensions{Issuer: issuer, SourceRepositoryURI: source}
+	signerAtCommit := func(san, issuer, source, commit string) certificate.Summary {
+		extensions := certificate.Extensions{Issuer: issuer, SourceRepositoryURI: source, SourceRepositoryDigest: commit}
 
 		return certificate.Summary{SubjectAlternativeName: san, Extensions: extensions}
+	}
+	signer := func(san, issuer, source string) certificate.Summary {
+		return signerAtCommit(san, issuer, source, releaseTagCommit)
 	}
 	const released = "https://github.com/kjanat/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.0"
 	if err := identity.Verify(signer(released, attestationIssuer, "https://github.com/kjanat/udm-iptv")); err != nil {
 		t.Fatalf("the release workflow identity must verify: %v", err)
 	}
 	rejected := map[string]certificate.Summary{
+		"a run at another commit than the tag's": signerAtCommit(released, attestationIssuer, "https://github.com/kjanat/udm-iptv", "2222222222222222222222222222222222222222"),
 		"another repository's workflow": signer(
 			"https://github.com/attacker/udm-iptv/.github/workflows/release.yml@refs/tags/v4.3.0",
 			attestationIssuer, "https://github.com/attacker/udm-iptv",
@@ -113,6 +118,15 @@ func TestWorkflowIdentityBindsToReleaseTagWorkflow(t *testing.T) {
 		if err := identity.Verify(summary); err == nil {
 			t.Fatalf("identity must reject %s", name)
 		}
+	}
+}
+
+func TestWorkflowIdentityRequiresTheReleaseTagCommit(t *testing.T) {
+	t.Parallel()
+	release := &github.RepositoryRelease{TagName: new("v4.3.0")}
+	_, err := workflowIdentity(upgradeCandidate{owner: "kjanat", repository: "udm-iptv", release: release})
+	if !errors.Is(err, errReleaseTagCommitUnresolved) || !strings.Contains(err.Error(), "v4.3.0") {
+		t.Fatalf("identity without the release tag commit: %v", err)
 	}
 }
 
