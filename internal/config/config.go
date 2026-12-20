@@ -1,9 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -59,6 +61,9 @@ var (
 
 	errV4ShellValueIsNotAWholeNumber   = errors.New("is not a whole number")
 	errV4EnvironmentFileHasInvalidUTF8 = errors.New("has invalid UTF-8")
+
+	errConfigurationFileIsEmpty                            = errors.New("the configuration file is empty")
+	errConfigurationFileHasDataAfterTheConfigurationObject = errors.New("the configuration file has data after the configuration object")
 )
 
 // Config is the persisted configuration file format. It is a superset of the
@@ -87,8 +92,8 @@ func (value *WAN) UnmarshalJSON(data []byte) error {
 
 		AllowDefaultRoute *bool `json:"allowDefaultRoute"`
 	}{plain: (*plain)(value)}
-	if err := json.Unmarshal(data, &legacy); err != nil {
-		return fmt.Errorf("parse WAN configuration: %w", err)
+	if err := decodeJSONRejectingUnknownKeys(data, &legacy, "WAN configuration"); err != nil {
+		return err
 	}
 	if value.DHCPRoutes == "" {
 		value.DHCPRoutes = RoutesNoDefault
@@ -100,10 +105,25 @@ func (value *WAN) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func decodeJSONRejectingUnknownKeys(data []byte, target any, whatTheDataHolds string) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse %s: %w", whatTheDataHolds, errConfigurationFileIsEmpty)
+	} else if err != nil {
+		return fmt.Errorf("parse %s: %w", whatTheDataHolds, err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse %s: %w", whatTheDataHolds, errConfigurationFileHasDataAfterTheConfigurationObject)
+	}
+
+	return nil
+}
+
 func decodeConfig(data []byte) (Config, error) {
 	var parsed configJSON
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return Config{}, fmt.Errorf("parse configuration: %w", err)
+	if err := decodeJSONRejectingUnknownKeys(data, &parsed, "configuration"); err != nil {
+		return Config{}, err
 	}
 	value := Config{Profile: parsed.Profile, WAN: parsed.WAN, LAN: parsed.LAN, Proxy: parsed.Proxy}
 	if len(parsed.Telemetry) == 0 || string(parsed.Telemetry) == "null" {
@@ -123,8 +143,8 @@ func decodeConfig(data []byte) (Config, error) {
 func decodeTelemetry(data []byte) (Telemetry, error) {
 	value := defaultTelemetry()
 	type raw Telemetry
-	if err := json.Unmarshal(data, (*raw)(&value)); err != nil {
-		return Telemetry{}, fmt.Errorf("parse configuration: %w", err)
+	if err := decodeJSONRejectingUnknownKeys(data, (*raw)(&value), "configuration"); err != nil {
+		return Telemetry{}, err
 	}
 	value.Enabled = value.RemoteReportingConsented()
 

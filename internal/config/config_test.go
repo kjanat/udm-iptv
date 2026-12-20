@@ -1,11 +1,13 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -624,6 +626,141 @@ func TestDecodeAcceptsLegacyAllowDefaultRoute(t *testing.T) {
 			}
 			if err := value.Validate(); err != nil {
 				t.Fatalf("decoded configuration rejected: %v", err)
+			}
+		})
+	}
+}
+
+const configurationFileWithEverySectionPresent = `{"profile":"custom",` +
+	`"wan":{"interface":"eth8","vlan":4,"vlanInterface":"iptv","dhcp":true,"dhcpRoutes":"none"},` +
+	`"lan":{"interfaces":["br0"]},` +
+	`"proxy":{"program":"improxy","igmpVersion":3},` +
+	`"telemetry":{"traceRate":1}}`
+
+func writeConfigurationFileForTest(t *testing.T, contents string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := atomicfile.Write(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+func TestLoadRejectsAnUnknownKeyInEverySectionAndNamesTheKeyAndTheFile(t *testing.T) {
+	t.Parallel()
+	if _, err := Load(writeConfigurationFileForTest(t, configurationFileWithEverySectionPresent)); err != nil {
+		t.Fatalf("the configuration file without a misspelled key failed to load: %v", err)
+	}
+	for _, test := range []struct {
+		section, sectionOpening, misspelledKeyAndValue, misspelledKey string
+	}{
+		{"top level", `{`, `"telemtry":{},`, "telemtry"},
+		{"wan", `"wan":{`, `"dhcpRoute":"allow-default",`, "dhcpRoute"},
+		{"wan", `"wan":{`, `"vlanInterfce":"iptv0",`, "vlanInterfce"},
+		{"lan", `"lan":{`, `"interface":"br1",`, "interface"},
+		{"proxy", `"proxy":{`, `"igmpVerson":2,`, "igmpVerson"},
+		{"telemetry", `"telemetry":{`, `"tracingRate":0.5,`, "tracingRate"},
+	} {
+		t.Run(test.section+" "+test.misspelledKey, func(t *testing.T) {
+			t.Parallel()
+			contents := strings.Replace(configurationFileWithEverySectionPresent, test.sectionOpening, test.sectionOpening+test.misspelledKeyAndValue, 1)
+			if contents == configurationFileWithEverySectionPresent {
+				t.Fatalf("the test inserted no key after %s", test.sectionOpening)
+			}
+			path := writeConfigurationFileForTest(t, contents)
+			_, err := Load(path)
+			if err == nil {
+				t.Fatalf("the configuration file with the misspelled key %q loaded without an error", test.misspelledKey)
+			}
+			if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), strconv.Quote(test.misspelledKey)) {
+				t.Fatalf("the load error %q names the file or the misspelled key %q incompletely", err, test.misspelledKey)
+			}
+		})
+	}
+}
+
+func TestLoadAcceptsTheConfigurationFileThatTheFirstV5PreviewSaved(t *testing.T) {
+	t.Parallel()
+	path := writeConfigurationFileForTest(t, `{
+  "profile": "kpn",
+  "wan": {
+    "interface": "eth8",
+    "vlan": 4,
+    "vlanInterface": "iptv",
+    "vlanMAC": "02:00:00:00:00:01",
+    "dhcp": true,
+    "dhcpOptions": ["-O", "staticroutes", "-V", "IPTV_RG"],
+    "allowDefaultRoute": true,
+    "natDestinations": ["213.75.0.0/16"],
+    "staticRoutes": ["198.51.100.0/24"]
+  },
+  "lan": {"interfaces": ["br0"]},
+  "proxy": {"program": "igmpproxy", "igmpVersion": 2, "quickLeave": true, "debug": false, "sourceRanges": ["213.75.0.0/16"]},
+  "telemetry": {"presets": true, "networkIdentity": true, "enabled": true, "errors": true, "logs": true, "metrics": true, "tracing": true, "traceRate": 1}
+}
+`)
+	value, err := Load(path)
+	if err != nil {
+		t.Fatalf("the preview.1 configuration file failed to load: %v", err)
+	}
+	if value.WAN.DHCPRoutes != RoutesAllowDefault {
+		t.Fatalf("allowDefaultRoute true loaded as dhcpRoutes %q, want %q", value.WAN.DHCPRoutes, RoutesAllowDefault)
+	}
+	if value.Telemetry.RemoteReportingConsented() {
+		t.Fatalf("telemetry without a consent answer loaded with remote reporting on: %+v", value.Telemetry)
+	}
+}
+
+func TestDecodeAcceptsEveryKeyThatSaveWrites(t *testing.T) {
+	t.Parallel()
+	everyFieldSet := Config{
+		Profile: "custom",
+		WAN: WAN{
+			Interface: "eth8", VLAN: 4, VLANInterface: "iptv", VLANMAC: "02:00:00:00:00:01",
+			DHCP: true, DHCPOptions: []string{"-O", "staticroutes"}, DHCPRoutes: RoutesNATDestinations,
+			StaticAddress: "10.0.0.2/24", NATDestinations: []string{"213.75.0.0/16"}, StaticRoutes: []string{"198.51.100.0/24"},
+		},
+		LAN:   LAN{Interfaces: []string{"br0"}},
+		Proxy: Proxy{Program: ProxyImproxy, IGMPVersion: 3, MLDVersion: 2, QuickLeave: true, Debug: true, SourceRanges: []string{"213.75.0.0/16"}},
+		Telemetry: Telemetry{
+			Consent: TelemetryConsentGranted, Presets: true, NetworkIdentity: true, Enabled: true,
+			Errors: true, Logs: true, Metrics: true, Tracing: true, TraceRate: 0.5,
+		},
+	}
+	data, err := json.Marshal(everyFieldSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeConfig(data)
+	if err != nil {
+		t.Fatalf("a key that Save writes was rejected: %v", err)
+	}
+	if !reflect.DeepEqual(decoded, everyFieldSet) {
+		t.Fatalf("decoded %+v, want %+v", decoded, everyFieldSet)
+	}
+}
+
+func TestLoadRejectsAnEmptyFileAndDataAfterTheConfigurationObject(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		contents string
+		want     error
+	}{
+		"empty file":             {contents: " \n", want: errConfigurationFileIsEmpty},
+		"second object":          {contents: configurationFileWithEverySectionPresent + "\n{}\n", want: errConfigurationFileHasDataAfterTheConfigurationObject},
+		"text after the object":  {contents: configurationFileWithEverySectionPresent + " x", want: errConfigurationFileHasDataAfterTheConfigurationObject},
+		"only trailing newlines": {contents: configurationFileWithEverySectionPresent + "\n\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := writeConfigurationFileForTest(t, test.contents)
+			_, err := Load(path)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("load returned %v, want %v", err, test.want)
+			}
+			if err != nil && !strings.Contains(err.Error(), path) {
+				t.Fatalf("the load error %q leaves out the file %s", err, path)
 			}
 		})
 	}
