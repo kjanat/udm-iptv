@@ -7,10 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"net/netip"
-	"os"
 	"path"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/kjanat/udm-iptv/internal/config"
@@ -143,8 +143,8 @@ func formatProxyScan(extra []int, scanned error) string {
 	return result
 }
 
-func extraProxyPIDs(ours int) ([]int, error) {
-	entries, err := os.ReadDir("/proc")
+func extraProxyPIDs(processes fs.FS, ours int) ([]int, error) {
+	entries, err := fs.ReadDir(processes, ".")
 	if err != nil {
 		return nil, fmt.Errorf("read /proc: %w", err)
 	}
@@ -155,10 +155,10 @@ func extraProxyPIDs(ours int) ([]int, error) {
 		if err != nil || pid <= 0 || pid == ours {
 			continue
 		}
-		comm, err := os.ReadFile("/proc/" + entry.Name() + "/comm")
+		comm, err := fs.ReadFile(processes, path.Join(entry.Name(), "comm"))
 		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				readErrors = errors.Join(readErrors, err)
+			if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
+				readErrors = errors.Join(readErrors, fmt.Errorf("/proc: %w", err))
 			}
 			continue
 		}

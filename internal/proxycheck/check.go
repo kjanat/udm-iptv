@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 const statePath = "data/udapi-config/ubios-udapi-server/ubios-udapi-server.state"
@@ -25,21 +27,21 @@ var (
 // kernel's multicast routing socket. A later competing startup remains possible.
 func Check(ctx context.Context) error {
 	group := sync.OnceValues(func() (string, error) { return serviceGroup(ctx) })
-	return check(ctx, "/", group)
+	return check(ctx, os.DirFS("/"), group)
 }
 
-func check(ctx context.Context, root string, group func() (string, error)) error {
+func check(ctx context.Context, root fs.FS, group func() (string, error)) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("check multicast proxy availability: %w", err)
 	}
 	if err := checkNative(root); err != nil {
 		return err
 	}
-	namespace, err := os.Readlink(filepath.Join(root, "proc/self/ns/net"))
+	namespace, err := fs.ReadLink(root, "proc/self/ns/net")
 	if err != nil {
 		return fmt.Errorf("read own network namespace: %w", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "proc"))
+	entries, err := fs.ReadDir(root, "proc")
 	if err != nil {
 		return fmt.Errorf("inspect multicast proxy processes: %w", err)
 	}
@@ -51,7 +53,7 @@ func check(ctx context.Context, root string, group func() (string, error)) error
 			return fmt.Errorf("check multicast proxy availability: %w", err)
 		}
 		if err := checkProcess(root, entry.Name(), namespace, group); err != nil {
-			if disappearedProcess(err) {
+			if disappearedProcess(root, entry.Name(), err) {
 				continue // The process disappeared while we inspected it.
 			}
 			return err
@@ -60,12 +62,23 @@ func check(ctx context.Context, root string, group func() (string, error)) error
 	return nil
 }
 
-func disappearedProcess(err error) bool {
-	return errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCompeting)
+func disappearedProcess(root fs.FS, pid string, err error) bool {
+	if errors.Is(err, errCompeting) {
+		return false
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	if !errors.Is(err, syscall.EACCES) {
+		return false
+	}
+	// Linux proc_ns_readlink returns EACCES for a task reaped after the path lookup.
+	_, statErr := fs.Stat(root, path.Join("proc", pid))
+	return errors.Is(statErr, fs.ErrNotExist)
 }
 
-func checkNative(root string) error {
-	data, err := os.ReadFile(filepath.Join(root, statePath))
+func checkNative(root fs.FS) error {
+	data, err := fs.ReadFile(root, statePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil // Other Linux systems, or UniFi has not generated its state yet.
 	}
@@ -88,9 +101,9 @@ func checkNative(root string) error {
 	return nil
 }
 
-func checkProcess(root, pid, namespace string, group func() (string, error)) error {
-	base := filepath.Join(root, "proc", pid)
-	comm, err := os.ReadFile(filepath.Join(base, "comm"))
+func checkProcess(root fs.FS, pid, namespace string, group func() (string, error)) error {
+	base := path.Join("proc", pid)
+	comm, err := fs.ReadFile(root, path.Join(base, "comm"))
 	if err != nil {
 		return fmt.Errorf("read process %s name: %w", pid, err)
 	}
@@ -98,14 +111,14 @@ func checkProcess(root, pid, namespace string, group func() (string, error)) err
 	if name != "improxy" && name != "igmpproxy" {
 		return nil
 	}
-	theirs, err := os.Readlink(filepath.Join(base, "ns/net"))
+	theirs, err := fs.ReadLink(root, path.Join(base, "ns/net"))
 	if err != nil {
 		return fmt.Errorf("read process %s network namespace: %w", pid, err)
 	}
 	if namespace != theirs {
 		return nil
 	}
-	cgroup, err := os.ReadFile(filepath.Join(base, "cgroup"))
+	cgroup, err := fs.ReadFile(root, path.Join(base, "cgroup"))
 	if err != nil {
 		return fmt.Errorf("read process %s service ownership: %w", pid, err)
 	}

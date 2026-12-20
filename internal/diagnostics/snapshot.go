@@ -252,7 +252,7 @@ func inspectNativeProxy(ctx context.Context, ourPID int) string {
 		}
 	}
 
-	extra, scanned := extraProxyPIDs(ourPID)
+	extra, scanned := extraProxyPIDs(os.DirFS("/proc"), ourPID)
 
 	text := formatNativeProxy(loaded, active, extra, scanned)
 	if unitErr != nil {

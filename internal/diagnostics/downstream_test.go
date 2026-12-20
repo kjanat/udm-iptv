@@ -1,9 +1,12 @@
 package diagnostics
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 )
@@ -129,6 +132,64 @@ func TestCountLANIGMPGroupsSkipsLinkLocal(t *testing.T) {
 	if got := countLANIGMPGroups(table, []string{"br0"}); got != 1 {
 		t.Fatalf("groups = %d", got)
 	}
+}
+
+func TestExtraProxyPIDsSkipsProcessesExitingDuringTheScanAndReportsOtherReadFailures(t *testing.T) {
+	t.Parallel()
+	processes := processFileSystemWithInjectedFailures{
+		fixture: fstest.MapFS{
+			"self/comm": {Data: []byte("udm-iptv\n")},
+			"0/comm":    {Data: []byte("improxy\n")},
+			"7/comm":    {Data: []byte("improxy\n")},
+			"9/comm":    {Data: []byte("improxy\n")},
+			"11/comm":   {Data: []byte("igmpproxy\n")},
+			"12/comm":   {Data: []byte("dnsmasq\n")},
+			"13/status": {Data: []byte("State: Z (zombie)\n")},
+			"14/comm":   {Data: []byte("improxy\n")},
+			"15/comm":   {Data: []byte("improxy\n")},
+		},
+		failures: map[string]error{"14/comm": syscall.ESRCH, "15/comm": syscall.EACCES},
+	}
+	extra, scanned := extraProxyPIDs(processes, 7)
+	if want := []int{11, 9}; !reflect.DeepEqual(extra, want) {
+		t.Fatalf("extra proxies = %v, want %v", extra, want)
+	}
+	if !errors.Is(scanned, syscall.EACCES) || errors.Is(scanned, syscall.ESRCH) || !strings.Contains(scanned.Error(), "/proc: read 15/comm") {
+		t.Fatalf("scan error = %v", scanned)
+	}
+	if _, err := extraProxyPIDs(processFileSystemWithInjectedFailures{fixture: fstest.MapFS{}, failures: map[string]error{".": syscall.EIO}}, 7); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("unreadable process table: %v", err)
+	}
+}
+
+type processFileSystemWithInjectedFailures struct {
+	fixture  fs.FS
+	failures map[string]error
+}
+
+func wrapFixtureFileSystemResult[T any](value T, err error) (T, error) {
+	if err != nil {
+		return value, fmt.Errorf("fixture: %w", err)
+	}
+	return value, nil
+}
+
+func (files processFileSystemWithInjectedFailures) Open(name string) (fs.File, error) {
+	return wrapFixtureFileSystemResult(files.fixture.Open(name))
+}
+
+func (files processFileSystemWithInjectedFailures) ReadFile(name string) ([]byte, error) {
+	if err, ok := files.failures[name]; ok {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: err}
+	}
+	return wrapFixtureFileSystemResult(fs.ReadFile(files.fixture, name))
+}
+
+func (files processFileSystemWithInjectedFailures) ReadDir(name string) ([]fs.DirEntry, error) {
+	if err, ok := files.failures[name]; ok {
+		return nil, &fs.PathError{Op: "readdirent", Path: name, Err: err}
+	}
+	return wrapFixtureFileSystemResult(fs.ReadDir(files.fixture, name))
 }
 
 func TestFormatNativeProxy(t *testing.T) {
