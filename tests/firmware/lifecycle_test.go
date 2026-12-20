@@ -894,15 +894,16 @@ func (h *firmwareHarness) capture(name string) {
 	h.assertDiagnosticReport(name, expected)
 	output := h.inside(name, binary, "diagnose", "--capture", "5s", "--format", "both")
 	textPath, jsonPath := capturePaths(output)
-	if textPath == "" || jsonPath == "" || !strings.Contains(output, "Expected completion:") {
-		h.t.Fatalf("missing capture instructions: %s", output)
+	completion, err := captureExpectedCompletion(output)
+	if textPath == "" || jsonPath == "" || err != nil {
+		h.t.Fatalf("missing capture instructions (%v): %s", err, output)
 	}
-	h.inside(name, "sh", "-ec", `for n in $(seq 1 20); do
+	h.inside(name, "sh", "-ec", `while [ "$(date +%s)" -le "$2" ]; do
  grep -q 'Capture completed:' "$1" && exit 0
  grep -Eq 'Capture failed:|Capture timed out:' "$1" && exit 1
  sleep 1
 done
-exit 1`, "capture", textPath)
+grep -q 'Capture completed:' "$1"`, "capture", textPath, strconv.FormatInt(completion.Unix(), 10))
 	for _, path := range []string{textPath, jsonPath} {
 		if mode := strings.TrimSpace(h.inside(name, "stat", "-c", "%a", path)); mode != "600" {
 			h.t.Fatalf("capture mode: %s", mode)

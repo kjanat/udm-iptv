@@ -96,6 +96,27 @@ func TestCaptureGivesTheFinalSnapshotItsOwnBudgetAfterTheCaptureWindow(t *testin
 	}
 }
 
+func TestCaptureStartedEventStatesTheWorstCaseEnd(t *testing.T) {
+	installJournalScript(t, "exit 0\n")
+	options := Options{Capture: time.Minute, JSONPath: filepath.Join(t.TempDir(), "capture.jsonl")}
+	if err := atomicfile.Write(options.JSONPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	collector := Collector{ConfigPath: filepath.Join(t.TempDir(), "missing.json")}
+	if err := collector.Capture(t.Context(), options); err == nil {
+		t.Fatal("missing configuration unexpectedly produced a snapshot")
+	}
+	want := options.Capture + liveJournalDrainTimeoutAfterStop + finalSnapshotCollectionTimeout + finalSnapshotResultWaitAfterCollectionTimeout
+	started := readCaptureEvents(t, options.JSONPath)[0]
+	status := readCaptureStatus(t, options)
+	for name, event := range map[string]Event{"capture": started, "status": status} {
+		if event.Type != EventStarted || event.Deadline.Sub(event.Time) != want {
+			t.Fatalf("%s started event: deadline %s after start, want %s: %+v", name, event.Deadline.Sub(event.Time), want, event)
+		}
+		assertDiagnosticDetails(t, event.Message, "expected completion "+event.Deadline.Format(time.RFC3339))
+	}
+}
+
 func finalizeCaptureEvents(ctx context.Context, t *testing.T, collector Collector, budget finalSnapshotTimeBudget) []Event {
 	t.Helper()
 	var events []Event

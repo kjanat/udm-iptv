@@ -156,7 +156,7 @@ func TestFinalSnapshotErrorAppearsInCapture(t *testing.T) {
 	t.Parallel()
 	collector := &Collector{ConfigPath: filepath.Join(t.TempDir(), "missing.json")}
 	var output strings.Builder
-	budget := finalSnapshotTimeBudget{collection: finalSnapshotCollectionTimeout, resultWaitAfterCollection: finalSnapshotResultWaitAfterCollectionTimeout}
+	budget := defaultFinalSnapshotTimeBudget()
 	if err := collector.finalizeCapture(t.Context(), budget, func(event Event) error { output.WriteString(RenderEvent(event)); return nil }); err != nil {
 		t.Fatal(err)
 	}

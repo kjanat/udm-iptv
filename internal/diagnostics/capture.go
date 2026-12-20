@@ -88,8 +88,9 @@ func (application *Collector) Capture(ctx context.Context, options Options) (res
 	}
 	defer func() { resultErr = errors.Join(resultErr, output.close()) }()
 	write := output.writer.write
+	finalSnapshotBudget := defaultFinalSnapshotTimeBudget()
 	started := startedAt.UTC()
-	ends := endsAt.UTC()
+	ends := endsAt.Add(liveJournalDrainTimeoutAfterStop + finalSnapshotBudget.maximumDuration()).UTC()
 	policy := fmt.Sprintf("\nLive journal: %s, %s and messages containing udm-iptv from %s; limits %d records, %d input bytes, %d bytes per record. Limit/read failures are recorded.", serviceUnit, restoreUnit, udapiUnit, journalLineLimit, journalOutputLimit, journalRecordLimit)
 	if err := write(Event{Time: started, Deadline: ends, Type: EventStarted, Message: "Capture started; expected completion " + ends.Format(time.RFC3339) + policy}); err != nil {
 		return err
@@ -120,10 +121,7 @@ func (application *Collector) Capture(ctx context.Context, options Options) (res
 		return write(Event{Time: time.Now().UTC(), Type: EventCompleted, Message: "Capture stopped by signal."})
 	}
 
-	return application.finalizeCapture(signalContext, finalSnapshotTimeBudget{
-		collection:                finalSnapshotCollectionTimeout,
-		resultWaitAfterCollection: finalSnapshotResultWaitAfterCollectionTimeout,
-	}, write)
+	return application.finalizeCapture(signalContext, finalSnapshotBudget, write)
 }
 
 // finish runs on every return and writes queued journal events and markers
@@ -280,6 +278,17 @@ type finalSnapshotTimeBudget struct {
 	resultWaitAfterCollection time.Duration
 }
 
+func defaultFinalSnapshotTimeBudget() finalSnapshotTimeBudget {
+	return finalSnapshotTimeBudget{
+		collection:                finalSnapshotCollectionTimeout,
+		resultWaitAfterCollection: finalSnapshotResultWaitAfterCollectionTimeout,
+	}
+}
+
+func (budget finalSnapshotTimeBudget) maximumDuration() time.Duration {
+	return budget.collection + budget.resultWaitAfterCollection
+}
+
 type finalSnapshotCollectionResult struct {
 	snapshot                  Snapshot
 	collectionTimeoutExceeded bool
@@ -288,7 +297,7 @@ type finalSnapshotCollectionResult struct {
 func (application *Collector) finalizeCapture(signalContext context.Context, budget finalSnapshotTimeBudget, write func(Event) error) error {
 	collection, cancelCollection := context.WithTimeout(signalContext, budget.collection)
 	defer cancelCollection()
-	resultWait, cancelResultWait := context.WithTimeout(signalContext, budget.collection+budget.resultWaitAfterCollection)
+	resultWait, cancelResultWait := context.WithTimeout(signalContext, budget.maximumDuration())
 	defer cancelResultWait()
 	result, err := collectWithin(resultWait, func() (finalSnapshotCollectionResult, error) {
 		snapshot, err := application.Snapshot(collection)
@@ -308,7 +317,7 @@ func (application *Collector) finalizeCapture(signalContext context.Context, bud
 func finalSnapshotEvent(result finalSnapshotCollectionResult, err error, resultWaitExceeded bool, budget finalSnapshotTimeBudget) Event {
 	switch {
 	case resultWaitExceeded:
-		return Event{Time: time.Now().UTC(), Type: EventPartialFinal, Message: fmt.Sprintf("Final snapshot returned no data within %s: %v", budget.collection+budget.resultWaitAfterCollection, err)}
+		return Event{Time: time.Now().UTC(), Type: EventPartialFinal, Message: fmt.Sprintf("Final snapshot returned no data within %s: %v", budget.maximumDuration(), err)}
 	case err != nil:
 		return Event{Time: time.Now().UTC(), Type: EventError, Message: "Final snapshot unavailable: " + err.Error()}
 	case result.collectionTimeoutExceeded:

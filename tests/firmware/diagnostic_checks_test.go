@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kjanat/udm-iptv/internal/diagnostics"
 )
@@ -134,6 +135,37 @@ func checkCaptureText(report string, expected diagnosticExpectation) error {
 		}
 	}
 	return nil
+}
+
+var errCaptureExpectedCompletionMissing = errors.New("capture instructions lack an expected completion")
+
+func captureExpectedCompletion(output string) (time.Time, error) {
+	for line := range strings.SplitSeq(output, "\n") {
+		if value, ok := strings.CutPrefix(line, "Expected completion: "); ok {
+			completion, err := time.Parse(time.RFC3339, strings.TrimSuffix(value, "."))
+			if err != nil {
+				return time.Time{}, fmt.Errorf("parse expected completion: %w", err)
+			}
+
+			return completion, nil
+		}
+	}
+
+	return time.Time{}, errCaptureExpectedCompletionMissing
+}
+
+func TestCaptureExpectedCompletionReadsTheCaptureInstructions(t *testing.T) {
+	t.Parallel()
+	completion, err := captureExpectedCompletion("Diagnostics capture started (PID 7).\nExpected completion: 2026-09-18T20:00:22Z.\nText: /tmp/capture.txt\n")
+	if err != nil || !completion.Equal(time.Date(2026, 9, 18, 20, 0, 22, 0, time.UTC)) {
+		t.Fatalf("expected completion = %s, %v", completion, err)
+	}
+	if _, err := captureExpectedCompletion("Text: /tmp/capture.txt\n"); !errors.Is(err, errCaptureExpectedCompletionMissing) {
+		t.Fatalf("missing completion accepted: %v", err)
+	}
+	if _, err := captureExpectedCompletion("Expected completion: soon.\n"); err == nil {
+		t.Fatal("malformed completion accepted")
+	}
 }
 
 func diagnosticFixture(t *testing.T) (diagnostics.Snapshot, diagnosticExpectation) {
