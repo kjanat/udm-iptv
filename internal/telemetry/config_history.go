@@ -50,15 +50,22 @@ var (
 )
 
 type researchState struct {
-	legacySettings     json.RawMessage
-	ID                 string        `json:"id"`
-	Revision           uint64        `json:"revision"`
-	Fingerprint        string        `json:"fingerprint"`
-	AppliedFingerprint string        `json:"applied_fingerprint"`
-	AppliedRevision    uint64        `json:"applied_revision"`
-	Changed            time.Time     `json:"last_saved_change"`
-	AppliedChanged     time.Time     `json:"last_applied_change"`
-	Settings           config.Config `json:"settings"`
+	legacySettings                 json.RawMessage
+	UndeliveredConfigurationReport *undeliveredConfigurationReport `json:"undelivered_configuration_report,omitempty"`
+	ID                             string                          `json:"id"`
+	Revision                       uint64                          `json:"revision"`
+	Fingerprint                    string                          `json:"fingerprint"`
+	AppliedFingerprint             string                          `json:"applied_fingerprint"`
+	AppliedRevision                uint64                          `json:"applied_revision"`
+	Changed                        time.Time                       `json:"last_saved_change"`
+	AppliedChanged                 time.Time                       `json:"last_applied_change"`
+	Settings                       config.Config                   `json:"settings"`
+}
+
+type undeliveredConfigurationReport struct {
+	PreviousRevision uint64   `json:"previous_revision"`
+	ChangedFields    []string `json:"changed_fields"`
+	Applied          bool     `json:"applied"`
 }
 
 type researchReport struct {
@@ -264,8 +271,7 @@ func (r *Reporter) RecordConfiguration(ctx context.Context, value config.Config,
 		if applied {
 			state.recordApply(fingerprint)
 		}
-		report = reportFromState(*state, "configuration")
-		report.PreviousRevision, report.ChangedFields, report.Applied = before, changed, applied
+		report = state.configurationReportIncludingUndeliveredChanges(before, changed, applied)
 
 		return nil
 	})
@@ -273,7 +279,58 @@ func (r *Reporter) RecordConfiguration(ctx context.Context, value config.Config,
 		return err
 	}
 	r.attachNetwork(ctx, &report, lookup)
-	return r.sendResearch(ctx, report)
+	return r.sendConfigurationReportAndMarkItDelivered(ctx, report)
+}
+
+func (state *researchState) configurationReportIncludingUndeliveredChanges(previousRevision uint64, changed []string, applied bool) researchReport {
+	if undelivered := state.UndeliveredConfigurationReport; undelivered != nil {
+		previousRevision = undelivered.PreviousRevision
+		changed = sorted(slices.Concat(undelivered.ChangedFields, changed))
+	}
+	if len(changed) > 0 {
+		state.UndeliveredConfigurationReport = &undeliveredConfigurationReport{PreviousRevision: previousRevision, ChangedFields: changed, Applied: applied}
+	}
+	report := reportFromState(*state, "configuration")
+	report.PreviousRevision, report.ChangedFields, report.Applied = previousRevision, changed, applied
+
+	return report
+}
+
+func (state *researchState) undeliveredConfigurationReportToRetry() (researchReport, bool) {
+	undelivered := state.UndeliveredConfigurationReport
+	if undelivered == nil {
+		return researchReport{}, false
+	}
+	report := reportFromState(*state, "configuration")
+	report.PreviousRevision, report.ChangedFields, report.Applied = undelivered.PreviousRevision, undelivered.ChangedFields, undelivered.Applied
+
+	return report, true
+}
+
+func (r *Reporter) sendConfigurationReportAndMarkItDelivered(ctx context.Context, report researchReport) error {
+	if err := r.sendResearch(ctx, report); err != nil {
+		return err
+	}
+	if len(report.ChangedFields) == 0 {
+		return nil
+	}
+
+	return r.markConfigurationReportDelivered(report)
+}
+
+func (r *Reporter) markConfigurationReportDelivered(report researchReport) error {
+	err := withResearchState(r.stateDir, func(state *researchState) error {
+		if state.ID == report.InstallationID && state.Revision == report.Revision {
+			state.UndeliveredConfigurationReport = nil
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("mark configuration revision %d delivered: %w", report.Revision, err)
+	}
+
+	return nil
 }
 
 func sorted(values []string) []string {
@@ -297,8 +354,10 @@ func (r *Reporter) RecordObservation(ctx context.Context, observation Observatio
 		return nil
 	}
 	r.InspectProxies(ctx)
-	var report researchReport
+	var report, undelivered researchReport
+	var hasUndelivered bool
 	err := withResearchState(r.stateDir, func(state *researchState) error {
+		undelivered, hasUndelivered = state.undeliveredConfigurationReportToRetry()
 		report = reportFromState(*state, "observation")
 		report.Observation = &observation
 		// Revision and identity link this heartbeat to its configuration report.
@@ -308,6 +367,11 @@ func (r *Reporter) RecordObservation(ctx context.Context, observation Observatio
 	})
 	if err != nil {
 		return err
+	}
+	if hasUndelivered {
+		if err := r.sendConfigurationReportAndMarkItDelivered(ctx, undelivered); err != nil {
+			r.deliveryIssue("presets", "retry undelivered configuration report: "+err.Error())
+		}
 	}
 	return r.sendResearch(ctx, report)
 }
