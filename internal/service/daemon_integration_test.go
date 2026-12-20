@@ -869,7 +869,7 @@ func setLinkDownAndAssertTheConfiguredRouteIsGone(t *testing.T, link netlink.Lin
 func dhcpDaemonFixtureThatHoldsTheLeaseUntilReleased(t *testing.T) (string, string, func()) {
 	t.Helper()
 	release := filepath.Join(t.TempDir(), "release-the-lease")
-	configPath, stateDir := dhcpDaemonFixtureWithAShellStepBeforeTheLease(t, fmt.Sprintf("while [ ! -e %s ]; do sleep 0.02; done", release))
+	configPath, stateDir := dhcpDaemonFixtureWithAShellStepBeforeTheLease(t, fmt.Sprintf("until [ -e %s ]\ndo\n\tsleep 0.02\ndone", release))
 
 	return configPath, stateDir, func() {
 		if err := atomicfile.Write(release, []byte{}, filemode.PrivateFile); err != nil {
