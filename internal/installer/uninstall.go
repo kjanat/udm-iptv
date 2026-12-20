@@ -76,7 +76,7 @@ func (u uninstaller) stopService(ctx context.Context) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("udm-iptv.service did not stop: %w", err)
+		return fmt.Errorf("stop IPTV before uninstalling: %w", err)
 	}
 	return nil
 }

@@ -56,15 +56,22 @@ func (application *Application) start(ctx context.Context) error {
 		return application.reportActivationFailure(ctx, fmt.Errorf("connect to systemd: %w", err))
 	}
 	defer connection.Close()
-	lifecycle := service.Lifecycle{Connection: connection, Unit: service.Unit}
-	if err := lifecycle.Start(ctx); err != nil {
-		return application.reportActivationFailure(ctx, fmt.Errorf("start %s: %w", service.Unit, err))
+	if err := startIPTVService(ctx, connection); err != nil {
+		return application.reportActivationFailure(ctx, err)
 	}
 	if err := application.waitHealthy(ctx); err != nil {
 		return err
 	}
 
 	return writef(application.Out, "%s started.\n", service.Unit)
+}
+
+func startIPTVService(ctx context.Context, connection service.LifecycleConnection) error {
+	if err := (service.Lifecycle{Connection: connection, Unit: service.Unit}).Start(ctx); err != nil {
+		return fmt.Errorf("start IPTV: %w", err)
+	}
+
+	return nil
 }
 
 func (application *Application) stop(ctx context.Context, pause time.Duration) error {

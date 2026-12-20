@@ -285,12 +285,19 @@ func (application *Application) restart(ctx context.Context, verify bool) error 
 		return application.reportActivationFailure(ctx, fmt.Errorf("connect to systemd: %w", err))
 	}
 	defer connection.Close()
-	lifecycle := service.Lifecycle{Connection: connection, Unit: service.Unit}
-	if err := lifecycle.Restart(ctx); err != nil {
-		return application.reportActivationFailure(ctx, fmt.Errorf("restart udm-iptv.service: %w", err))
+	if err := restartIPTVService(ctx, connection); err != nil {
+		return application.reportActivationFailure(ctx, err)
 	}
 	if verify {
 		return application.waitHealthy(ctx)
+	}
+
+	return nil
+}
+
+func restartIPTVService(ctx context.Context, connection service.LifecycleConnection) error {
+	if err := (service.Lifecycle{Connection: connection, Unit: service.Unit}).Restart(ctx); err != nil {
+		return fmt.Errorf("restart IPTV: %w", err)
 	}
 
 	return nil

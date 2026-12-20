@@ -234,7 +234,7 @@ func quiesceObsoleteRestoreUnit(ctx context.Context, control obsoleteUnitControl
 		}
 	default:
 		if err := control.stop(ctx, obsoleteRestoreUnitName); err != nil {
-			return fmt.Errorf("stop %s: %w", obsoleteRestoreUnitName, err)
+			return fmt.Errorf("retire the obsolete restore unit: %w", err)
 		}
 	}
 
@@ -422,8 +422,12 @@ func activateService(ctx context.Context) error {
 		return fmt.Errorf("enable service: %w", err)
 	}
 
-	if err := service.Restart(ctx, connection, "udm-iptv.service"); err != nil {
-		return fmt.Errorf("restart udm-iptv.service: %w", err)
+	return restartInstalledService(ctx, connection)
+}
+
+func restartInstalledService(ctx context.Context, connection service.SystemdUnitJobConnection) error {
+	if err := service.Restart(ctx, connection, service.Unit); err != nil {
+		return fmt.Errorf("activate the installed service: %w", err)
 	}
 
 	return nil
