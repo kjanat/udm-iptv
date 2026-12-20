@@ -56,6 +56,10 @@ var (
 	errLANIsUplink          = errors.New("LAN interface is the IPTV uplink")
 	errInvalidNetworkPrefix = errors.New("invalid network prefix")
 	errNotAnInterfaceName   = errors.New("is not a valid Linux interface name")
+
+	errV4ShellValueIsNotAWholeNumber      = errors.New("is not a whole number")
+	errV4ShellValueHasUnterminatedQuote   = errors.New("has an unterminated quote")
+	errV4ShellValueHasCommandWordsAfterIt = errors.New("has unquoted words after its value")
 )
 
 // Config is the persisted configuration file format. It is a superset of the
@@ -574,11 +578,13 @@ func legacyBase() Config {
 
 // A legacy file runs DHCP only on a tagged uplink, and applies its static
 // address only when DHCP is disabled by name.
-func applyLegacyWAN(value *Config, values map[string]string) {
+func applyLegacyWAN(value *Config, values map[string]string) error {
 	value.WAN.Interface = values["IPTV_WAN_INTERFACE"]
-	if vlan, err := strconv.Atoi(values["IPTV_WAN_VLAN"]); err == nil {
-		value.WAN.VLAN = vlan
+	vlan, err := v4ShellTestWholeNumber("IPTV_WAN_VLAN", values["IPTV_WAN_VLAN"], legacyVLAN)
+	if err != nil {
+		return err
 	}
+	value.WAN.VLAN = vlan
 	value.WAN.VLANInterface = fallback(values["IPTV_WAN_VLAN_INTERFACE"], value.WAN.VLANInterface)
 	value.WAN.VLANMAC = values["IPTV_WAN_VLAN_MAC"]
 	disabled := values["IPTV_WAN_DHCP"] == legacyShellFalse
@@ -596,6 +602,24 @@ func applyLegacyWAN(value *Config, values map[string]string) {
 	value.WAN.NATDestinations = normalizeLegacyPrefixes(strings.Fields(values["IPTV_WAN_RANGES"]))
 	value.WAN.StaticRoutes = normalizeLegacyPrefixes(strings.Fields(values["IPTV_STATIC_ROUTES"]))
 	value.LAN.Interfaces = strings.Fields(values["IPTV_LAN_INTERFACES"])
+
+	return nil
+}
+
+// The v4 daemon compared the VLAN with dash's test -gt, which accepts whitespace around the digits.
+const v4ShellTestNumberSurroundingSpace = " \t\n\v\f\r"
+
+func v4ShellTestWholeNumber(key, raw string, unsetValue int) (int, error) {
+	digits := strings.Trim(raw, v4ShellTestNumberSurroundingSpace)
+	if digits == "" {
+		return unsetValue, nil
+	}
+	number, err := strconv.Atoi(digits)
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q %w", key, raw, errV4ShellValueIsNotAWholeNumber)
+	}
+
+	return number, nil
 }
 
 // A legacy file's quickleave defaults on for igmpproxy and off for improxy.
@@ -625,7 +649,9 @@ func ImportLegacy(path string) (Config, error) {
 	}
 	value := legacyBase()
 	value.Telemetry = telemetryWithLegacyReportingAnswer(value.Telemetry, values[legacyReportingAnswerKey])
-	applyLegacyWAN(&value, values)
+	if err := applyLegacyWAN(&value, values); err != nil {
+		return Config{}, fmt.Errorf("parse v4 configuration: %w", err)
+	}
 	applyLegacyProxy(&value, values)
 	legacyLANSources := unicastPrefixes(normalizeLegacyPrefixes(strings.Fields(values["IPTV_LAN_RANGES"])))
 	if value.Proxy.Program == ProxyIgmpproxy {
@@ -660,20 +686,19 @@ func telemetryWithLegacyReportingAnswer(settings Telemetry, legacyReportingAnswe
 
 func parseLegacyAssignments(text string) (map[string]string, error) {
 	values := map[string]string{}
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, raw, ok := strings.Cut(line, "=")
-		if !ok || !legacyKey(key) {
-			continue
-		}
-		decoded, err := decodeLegacyValue(key, strings.TrimSpace(legacyValueWithoutComment(raw)))
+	scanner := v4ShellAssignmentScanner{text: text}
+	for !scanner.finished() {
+		assignment, found, err := scanner.nextLineAssignment()
 		if err != nil {
 			return nil, err
 		}
-		values[key] = decoded
+		if !found || !legacyKey(assignment.name) {
+			continue
+		}
+		if assignment.commandWordsFollowValue {
+			return nil, fmt.Errorf("parse v4 configuration: %s %w", assignment.name, errV4ShellValueHasCommandWordsAfterIt)
+		}
+		values[assignment.name] = assignment.value
 	}
 
 	return values, nil
@@ -683,48 +708,161 @@ func legacyKey(key string) bool {
 	return strings.HasPrefix(key, "IPTV_") || key == "NO_GATEWAY"
 }
 
-// Shell comments start at an unquoted, unescaped word boundary. A hash inside
-// a quoted value or an assignment word remains data; no shell code is run.
-func legacyValueWithoutComment(raw string) string {
-	var state legacyValueState
-	boundary := false
-	for index, char := range raw {
-		if state.protected(char) {
-			boundary = false
-			continue
-		}
-		if char == '#' && boundary {
-			return raw[:index]
-		}
-		boundary = char == ' ' || char == '\t'
-	}
-
-	return raw
+type v4ShellAssignment struct {
+	name                    string
+	value                   string
+	commandWordsFollowValue bool
 }
 
-type legacyValueState struct {
-	quote   rune
-	escaped bool
+type v4ShellAssignmentScanner struct {
+	text     string
+	position int
 }
 
-// protected tracks quoting without interpreting expansions or executing code.
-func (state *legacyValueState) protected(char rune) bool {
-	switch {
-	case state.escaped:
-		state.escaped = false
-	case char == '\\' && state.quote != '\'':
-		state.escaped = true
-	case state.quote != 0:
-		if char == state.quote {
-			state.quote = 0
+const v4ShellExportKeyword = "export"
+
+func (scanner *v4ShellAssignmentScanner) finished() bool {
+	return scanner.position >= len(scanner.text)
+}
+
+func (scanner *v4ShellAssignmentScanner) current() byte {
+	return scanner.text[scanner.position]
+}
+
+func (scanner *v4ShellAssignmentScanner) nextLineAssignment() (v4ShellAssignment, bool, error) {
+	scanner.skipBlanks()
+	scanner.skipExportKeyword()
+	name, found := scanner.assignmentName()
+	if !found {
+		scanner.skipRestOfLine()
+
+		return v4ShellAssignment{}, false, nil
+	}
+	value, err := scanner.assignmentValue()
+	if err != nil {
+		return v4ShellAssignment{}, false, fmt.Errorf("parse v4 configuration: %s %w", name, err)
+	}
+	scanner.skipBlanks()
+	commandWordsFollowValue := !scanner.finished() && scanner.current() != '\n' && scanner.current() != '#'
+	scanner.skipRestOfLine()
+
+	return v4ShellAssignment{name: name, value: value, commandWordsFollowValue: commandWordsFollowValue}, true, nil
+}
+
+func (scanner *v4ShellAssignmentScanner) skipBlanks() {
+	for !scanner.finished() && (scanner.current() == ' ' || scanner.current() == '\t') {
+		scanner.position++
+	}
+}
+
+func (scanner *v4ShellAssignmentScanner) skipRestOfLine() {
+	end := strings.IndexByte(scanner.text[scanner.position:], '\n')
+	if end < 0 {
+		scanner.position = len(scanner.text)
+
+		return
+	}
+	scanner.position += end + 1
+}
+
+func (scanner *v4ShellAssignmentScanner) skipExportKeyword() {
+	after, found := strings.CutPrefix(scanner.text[scanner.position:], v4ShellExportKeyword)
+	if found && after != "" && (after[0] == ' ' || after[0] == '\t') {
+		scanner.position += len(v4ShellExportKeyword)
+		scanner.skipBlanks()
+	}
+}
+
+func (scanner *v4ShellAssignmentScanner) assignmentName() (string, bool) {
+	start := scanner.position
+	end := start
+	for end < len(scanner.text) && isV4ShellNameByte(scanner.text[end], end == start) {
+		end++
+	}
+	if end == start || end == len(scanner.text) || scanner.text[end] != '=' {
+		return "", false
+	}
+	scanner.position = end + 1
+
+	return scanner.text[start:end], true
+}
+
+func isV4ShellNameByte(char byte, first bool) bool {
+	return char == '_' || ('A' <= char && char <= 'Z') || ('a' <= char && char <= 'z') || (!first && '0' <= char && char <= '9')
+}
+
+func (scanner *v4ShellAssignmentScanner) assignmentValue() (string, error) {
+	var value strings.Builder
+	for !scanner.finished() {
+		switch char := scanner.current(); char {
+		case ' ', '\t', '\n':
+			return value.String(), nil
+		case '\\':
+			scanner.unquotedEscape(&value)
+		case '\'':
+			if err := scanner.singleQuoted(&value); err != nil {
+				return "", err
+			}
+		case '"':
+			if err := scanner.doubleQuoted(&value); err != nil {
+				return "", err
+			}
+		default:
+			value.WriteByte(char)
+			scanner.position++
 		}
-	case char == '\'' || char == '"':
-		state.quote = char
-	default:
-		return false
 	}
 
-	return true
+	return value.String(), nil
+}
+
+func (scanner *v4ShellAssignmentScanner) unquotedEscape(value *strings.Builder) {
+	scanner.position++
+	if scanner.finished() {
+		value.WriteByte('\\')
+
+		return
+	}
+	scanner.writeEscapedByte(value)
+}
+
+func (scanner *v4ShellAssignmentScanner) writeEscapedByte(value *strings.Builder) {
+	if escaped := scanner.current(); escaped != '\n' {
+		value.WriteByte(escaped)
+	}
+	scanner.position++
+}
+
+func (scanner *v4ShellAssignmentScanner) singleQuoted(value *strings.Builder) error {
+	content, _, found := strings.Cut(scanner.text[scanner.position+1:], "'")
+	if !found {
+		return errV4ShellValueHasUnterminatedQuote
+	}
+	value.WriteString(content)
+	scanner.position += len(content) + len("''")
+
+	return nil
+}
+
+// POSIX 2.2.3: inside double quotes a backslash escapes only $, `, ", \ and newline.
+const v4ShellDoubleQuoteEscapableBytes = "$`\"\\\n"
+
+func (scanner *v4ShellAssignmentScanner) doubleQuoted(value *strings.Builder) error {
+	scanner.position++
+	for !scanner.finished() {
+		char := scanner.current()
+		scanner.position++
+		switch {
+		case char == '"':
+			return nil
+		case char == '\\' && !scanner.finished() && strings.IndexByte(v4ShellDoubleQuoteEscapableBytes, scanner.current()) >= 0:
+			scanner.writeEscapedByte(value)
+		default:
+			value.WriteByte(char)
+		}
+	}
+
+	return errV4ShellValueHasUnterminatedQuote
 }
 
 func legacyRoutePolicy(value Config, noGateway string) RoutePolicy {
@@ -743,26 +881,6 @@ func legacyGatewayOptOut(value Config, noGateway string) bool {
 	names := strings.Fields(noGateway)
 
 	return slices.Contains(names, value.WAN.Interface) || slices.Contains(names, value.Target())
-}
-
-// /bin/sh keeps a single-quoted value literal, escapes included.
-func decodeLegacyValue(key, raw string) (string, error) {
-	if quotedLegacyValue(raw, '\'') {
-		return raw[1 : len(raw)-1], nil
-	}
-	if !quotedLegacyValue(raw, '"') {
-		return raw, nil
-	}
-	decoded, err := strconv.Unquote(raw)
-	if err != nil {
-		return "", fmt.Errorf("parse %s: %w", key, err)
-	}
-
-	return decoded, nil
-}
-
-func quotedLegacyValue(raw string, quote byte) bool {
-	return len(raw) >= 2 && raw[0] == quote && raw[len(raw)-1] == quote
 }
 
 func fallback(value, defaultValue string) string {

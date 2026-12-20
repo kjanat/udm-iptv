@@ -141,6 +141,24 @@ func TestLegacyNetworkMigrationAdoptsWhenTheNameIsReused(t *testing.T) {
 	}
 }
 
+func TestLegacyNetworkMigrationAdoptsVLANWrittenWithSurroundingWhitespace(t *testing.T) {
+	t.Parallel()
+	plan := legacyNetworkPlan(t, strings.Replace(legacyNetworkConfig, "IPTV_WAN_VLAN=4\n", "export IPTV_WAN_VLAN=\"4 \"\n", 1))
+	vlan := legacyTestVLAN()
+	handover, err := inspectLegacyNetwork(plan, legacyTestLinks(t, vlan))
+	if err != nil || handover.link != vlan || !handover.adopt {
+		t.Fatalf("inspection = %+v, %v; want adoption", handover, err)
+	}
+}
+
+func TestLegacyNetworkMigrationRefusesVLANThatIsNotANumber(t *testing.T) {
+	t.Parallel()
+	plan := legacyNetworkPlan(t, strings.Replace(legacyNetworkConfig, "IPTV_WAN_VLAN=4\n", "IPTV_WAN_VLAN=four\n", 1))
+	if _, err := inspectLegacyNetwork(plan, legacyTestLinks(t, legacyTestVLAN())); err == nil || !strings.Contains(err.Error(), `IPTV_WAN_VLAN="four"`) {
+		t.Fatalf("inspection error = %v, want IPTV_WAN_VLAN=\"four\" named", err)
+	}
+}
+
 // A v5 configuration under another name leaves nothing to replace the v4
 // interface, so its stale addresses and routes go with it.
 func TestLegacyNetworkMigrationRemovesAnInterfaceV5WillNotReuse(t *testing.T) {
