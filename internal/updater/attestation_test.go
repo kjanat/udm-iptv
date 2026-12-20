@@ -1,36 +1,15 @@
 package updater
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/google/go-github/v80/github"
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
 )
-
-// The fixtures are the SHA256SUMS asset of kjanat/udm-iptv release v5.0.0-preview.13, its bundle from `gh attestation download` and the Sigstore public-good root from `gh attestation trusted-root`.
-const (
-	committedAttestationReleaseTag            = "v5.0.0-preview.13"
-	committedAttestationTrustedRootPath       = "testdata/attestation/sigstore-public-good-trusted-root.json"
-	committedAttestationBundlePath            = "testdata/attestation/v5.0.0-preview.13/SHA256SUMS.sigstore.json"
-	committedAttestationArtifactDirectoryPath = "testdata/attestation/v5.0.0-preview.13"
-	committedAttestationArtifactName          = "SHA256SUMS"
-)
-
-func readCommittedAttestationFixture(t *testing.T, path string) []byte {
-	t.Helper()
-	document, err := os.ReadFile(filepath.FromSlash(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return document
-}
 
 func parseCommittedSigstoreTrustedRoot(t *testing.T, document []byte) *root.TrustedRoot {
 	t.Helper()
@@ -50,20 +29,6 @@ func parseCommittedAttestationBundle(t *testing.T, document []byte) *bundle.Bund
 	}
 
 	return attestation
-}
-
-func committedAttestedArtifactDigest(t *testing.T) string {
-	t.Helper()
-	digest, err := fileDigest(filepath.FromSlash(committedAttestationArtifactDirectoryPath), committedAttestationArtifactName)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return digest
-}
-
-func committedAttestationCandidate(owner, repository, tag, releaseTagCommit string) upgradeCandidate {
-	return upgradeCandidate{owner: owner, repository: repository, release: &github.RepositoryRelease{TagName: new(tag)}, releaseTagCommit: releaseTagCommit}
 }
 
 func verifyUnderProductionAttestationPolicy(t *testing.T, trustedMaterial root.TrustedMaterial, attestation *bundle.Bundle, candidate upgradeCandidate, digest string) error {
@@ -112,8 +77,8 @@ func replaceJSONObjectField(t *testing.T, document []byte, field string, replace
 
 func TestCommittedReleaseAttestationVerifiesUnderProductionPolicy(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
-	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, embeddedSigstorePublicGoodTrustedRootDocument)
+	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationBundleFixture(t))
 	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
 	if err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t)); err != nil {
 		t.Fatalf("the %s attestation of %s must verify: %v", committedAttestationReleaseTag, committedAttestationArtifactName, err)
@@ -122,8 +87,8 @@ func TestCommittedReleaseAttestationVerifiesUnderProductionPolicy(t *testing.T) 
 
 func TestCommittedReleaseAttestationRejectsTamperedArtifactDigest(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
-	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, embeddedSigstorePublicGoodTrustedRootDocument)
+	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationBundleFixture(t))
 	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
 	digest := committedAttestedArtifactDigest(t)
 	flipped := "0"
@@ -138,7 +103,7 @@ func TestCommittedReleaseAttestationRejectsTamperedArtifactDigest(t *testing.T) 
 
 func TestCommittedReleaseAttestationRejectsForeignSignerIdentity(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, embeddedSigstorePublicGoodTrustedRootDocument)
 	digest := committedAttestedArtifactDigest(t)
 	for name, candidate := range map[string]upgradeCandidate{
 		"another repository":              committedAttestationCandidate("sigstore", "sigstore", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit),
@@ -146,7 +111,7 @@ func TestCommittedReleaseAttestationRejectsForeignSignerIdentity(t *testing.T) {
 		"another release tag":             committedAttestationCandidate("kjanat", "udm-iptv", "v5.0.0-preview.12", recordedGitHubReleaseTagCommit),
 		"another commit than the tag's":   committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, previousGitHubReleaseTagCommit),
 	} {
-		attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
+		attestation := parseCommittedAttestationBundle(t, readCommittedAttestationBundleFixture(t))
 		err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, digest)
 		if err == nil {
 			t.Fatalf("the %s attestation must not verify for %s", committedAttestationReleaseTag, name)
@@ -159,8 +124,8 @@ func TestCommittedReleaseAttestationRejectsForeignSignerIdentity(t *testing.T) {
 
 func TestCommittedReleaseAttestationRequiresTransparencyLogEntry(t *testing.T) {
 	t.Parallel()
-	trustedRoot := parseCommittedSigstoreTrustedRoot(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath))
-	committedBundle := readCommittedAttestationFixture(t, committedAttestationBundlePath)
+	trustedRoot := parseCommittedSigstoreTrustedRoot(t, embeddedSigstorePublicGoodTrustedRootDocument)
+	committedBundle := readCommittedAttestationBundleFixture(t)
 	materialWithoutTransparencyLogEntry := replaceJSONObjectField(t, jsonObjectField(t, committedBundle, "verificationMaterial"), "tlogEntries", json.RawMessage(`[]`))
 	withoutTransparencyLogEntry := replaceJSONObjectField(t, committedBundle, "verificationMaterial", materialWithoutTransparencyLogEntry)
 	attestation := parseCommittedAttestationBundle(t, withoutTransparencyLogEntry)
@@ -176,9 +141,9 @@ func TestCommittedReleaseAttestationRequiresTransparencyLogEntry(t *testing.T) {
 
 func TestCommittedReleaseAttestationRequiresSignedCertificateTimestamp(t *testing.T) {
 	t.Parallel()
-	withoutCertificateTransparencyLogs := replaceJSONObjectField(t, readCommittedAttestationFixture(t, committedAttestationTrustedRootPath), "ctlogs", json.RawMessage(`[]`))
+	withoutCertificateTransparencyLogs := replaceJSONObjectField(t, embeddedSigstorePublicGoodTrustedRootDocument, "ctlogs", json.RawMessage(`[]`))
 	trustedRoot := parseCommittedSigstoreTrustedRoot(t, withoutCertificateTransparencyLogs)
-	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationFixture(t, committedAttestationBundlePath))
+	attestation := parseCommittedAttestationBundle(t, readCommittedAttestationBundleFixture(t))
 	candidate := committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
 	err := verifyUnderProductionAttestationPolicy(t, trustedRoot, attestation, candidate, committedAttestedArtifactDigest(t))
 	if err == nil {
@@ -186,5 +151,119 @@ func TestCommittedReleaseAttestationRequiresSignedCertificateTimestamp(t *testin
 	}
 	if !strings.Contains(err.Error(), "SCT") {
 		t.Fatalf("a trusted root without CT logs must fail the signed certificate timestamp check: %v", err)
+	}
+}
+
+type sigstoreGoComparisonCase struct {
+	bundle      func(t *testing.T) []byte
+	trustedRoot func(t *testing.T) []byte
+	candidate   upgradeCandidate
+	digest      func(t *testing.T) string
+	accepted    bool
+}
+
+func committedBundleDocumentWith(tamper func(t *testing.T, bundle *sigstoreAttestationBundle)) func(t *testing.T) []byte {
+	return func(t *testing.T) []byte {
+		t.Helper()
+		bundle := parseCommittedAttestationBundleForVerification(t)
+		tamper(t, bundle)
+		document, err := json.Marshal(bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return document
+	}
+}
+
+func sigstoreGoComparisonCases() map[string]sigstoreGoComparisonCase {
+	tamperCases := committedAttestationTamperCases()
+	bundleTamper := func(name string) func(t *testing.T) []byte {
+		return committedBundleDocumentWith(tamperCases[name].tamperBundle)
+	}
+
+	return map[string]sigstoreGoComparisonCase{
+		"the committed attestation re-encoded": {
+			bundle:   committedBundleDocumentWith(func(*testing.T, *sigstoreAttestationBundle) {}),
+			accepted: true,
+		},
+		"the committed attestation as published": {
+			bundle: func(t *testing.T) []byte {
+				t.Helper()
+				return readCommittedAttestationBundleFixture(t)
+			},
+			accepted: true,
+		},
+		"another subject digest":                                      {digest: tamperCases["another subject digest"].digest},
+		"a flipped DSSE signature byte":                               {bundle: bundleTamper("a flipped DSSE signature byte")},
+		"a wrong inclusion proof hash":                                {bundle: bundleTamper("a wrong inclusion proof hash")},
+		"a bad checkpoint signature":                                  {bundle: bundleTamper("a bad checkpoint signature")},
+		"an integrated time outside the signed entry timestamp":       {bundle: bundleTamper("an integrated time outside the signed entry timestamp")},
+		"a transparency log entry without its signed entry timestamp": {bundle: bundleTamper("a transparency log entry without its signed entry timestamp")},
+		"no transparency log entry":                                   {bundle: bundleTamper("no transparency log entry")},
+		"a payload type other than in-toto":                           {bundle: bundleTamper("a payload type other than in-toto")},
+		"two DSSE signatures":                                         {bundle: bundleTamper("two DSSE signatures")},
+		"a trusted root without its CT logs": {trustedRoot: func(t *testing.T) []byte {
+			t.Helper()
+			return trustedRootDocumentWith(t, func(document map[string]any) { document["ctlogs"] = []any{} })
+		}},
+		"a trusted root without its Rekor log": {trustedRoot: func(t *testing.T) []byte {
+			t.Helper()
+			return trustedRootDocumentWith(t, func(document map[string]any) { document["tlogs"] = []any{} })
+		}},
+		"a leaf from an untrusted certificate authority": {trustedRoot: func(t *testing.T) []byte {
+			t.Helper()
+			authority := newTestCertificateAuthority(t)
+			return trustedRootDocumentWith(t, func(document map[string]any) {
+				document["certificateAuthorities"] = []any{map[string]any{
+					"subject":   map[string]any{"organization": "test", "commonName": "test"},
+					"uri":       "https://fulcio.example.com",
+					"certChain": map[string]any{"certificates": []any{map[string]any{"rawBytes": base64.StdEncoding.EncodeToString(authority.certificate.Raw)}}},
+					"validFor":  map[string]any{"start": "2020-01-01T00:00:00Z"},
+				}}
+			})
+		}},
+		"another tag in the workflow identity": {candidate: tamperCases["another tag in the workflow identity"].candidate},
+		"another source repository digest":     {candidate: tamperCases["another source repository digest"].candidate},
+		"another repository":                   {candidate: tamperCases["another repository"].candidate},
+		"another owner of the repository":      {candidate: tamperCases["another owner of the repository"].candidate},
+	}
+}
+
+func TestSigstoreGoAndTheInRepositoryVerifierAgreeOnEveryCommittedAttestationCase(t *testing.T) {
+	t.Parallel()
+	for name, comparison := range sigstoreGoComparisonCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bundleDocument := readCommittedAttestationBundleFixture(t)
+			if comparison.bundle != nil {
+				bundleDocument = comparison.bundle(t)
+			}
+			trustedRootDocument := embeddedSigstorePublicGoodTrustedRootDocument
+			if comparison.trustedRoot != nil {
+				trustedRootDocument = comparison.trustedRoot(t)
+			}
+			candidate := comparison.candidate
+			if candidate.release == nil {
+				candidate = committedAttestationCandidate("kjanat", "udm-iptv", committedAttestationReleaseTag, recordedGitHubReleaseTagCommit)
+			}
+			digest := committedAttestedArtifactDigest(t)
+			if comparison.digest != nil {
+				digest = comparison.digest(t)
+			}
+			sigstoreGoVerdict := verifyUnderProductionAttestationPolicy(t, parseCommittedSigstoreTrustedRoot(t, trustedRootDocument), parseCommittedAttestationBundle(t, bundleDocument), candidate, digest)
+			inRepositoryBundle, err := parseSigstoreAttestationBundle(bundleDocument)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inRepositoryTrustedRoot, err := parseSigstoreTrustedRoot(trustedRootDocument)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inRepositoryVerdict := verifyGitHubReleaseAttestationBundle(inRepositoryBundle, inRepositoryTrustedRoot, expectationForTheCommittedAttestation(t, candidate, digest))
+			if (sigstoreGoVerdict == nil) != comparison.accepted || (inRepositoryVerdict == nil) != comparison.accepted {
+				t.Fatalf("accepted=%t: sigstore-go verdict %v, in-repository verdict %v", comparison.accepted, sigstoreGoVerdict, inRepositoryVerdict)
+			}
+		})
 	}
 }

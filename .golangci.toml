@@ -145,7 +145,7 @@ ignored-fields = ["SHA256", "Links", "Embedded"]
 [[linters.settings.tagliatelle.case.overrides]]
 pkg            = "internal/updater"
 use-field-name = false
-ignored-fields = ["BundleURL"]
+ignored-fields = ["BundleURL", "KeyID", "LogID", "StatementType"]
 
 [linters.exclusions]  # tombi: format.rules.table-keys-order = "ascending"
 generated   = "strict"
