@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
+
+	"github.com/kjanat/udm-iptv/internal/network"
 )
 
 // dhcpRecoveryTimeout is how long the IPTV interface may stay without its
-// lease address before the run is declared failed; udhcpc completes two
+// lease address or a lease route before the run fails. udhcpc completes two
 // discovery rounds well inside it.
 const dhcpRecoveryTimeout = 2 * dhcpAcquireTimeout
 
@@ -20,22 +22,17 @@ const dhcpRecoveryTimeout = 2 * dhcpAcquireTimeout
 // unchanged address rewrites lease.json and sends no address event.
 const leaseRecordPoll = time.Second
 
-var errIPTVAddressLost = errors.New("the IPTV interface lost its IPv4 address and the DHCP client did not restore it")
+var (
+	errIPTVAddressLost    = errors.New("the IPTV interface lost its IPv4 address and the DHCP client did not restore it")
+	errIPTVLeaseRouteLost = errors.New("the IPTV interface lost a route of its DHCP lease and the DHCP client did not restore it")
+)
 
 // watchLeaseAddress reports on the returned channel when, for
 // dhcpRecoveryTimeout, link carries none of the hook's addresses in
-// lease.json, or lease.json says the hook failed to apply the last lease.
+// lease.json, lacks a route the hook installed, or lease.json says the hook
+// failed to apply the last lease.
 func watchLeaseAddress(ctx context.Context, link netlink.Link) (<-chan error, error) {
-	remaining := func() (int, error) {
-		return leaseAddressesOn(leaseStatePath, func() ([]netlink.Addr, error) {
-			addresses, err := netlink.AddrList(link, netlink.FAMILY_V4)
-			if err != nil {
-				return nil, fmt.Errorf("list IPv4 addresses on %s: %w", link.Attrs().Name, err)
-			}
-
-			return addresses, nil
-		})
-	}
+	remaining := leaseAddressesOnTheKernelLink(leaseStatePath, link)
 	watch := &leaseAddressWatch{linkIndex: link.Attrs().Index, remaining: remaining, timeout: dhcpRecoveryTimeout, poll: leaseRecordPoll}
 
 	return subscribeToNetlinkAddressChanges(ctx, func(updates <-chan netlink.AddrUpdate, failures chan<- error) {
@@ -44,11 +41,41 @@ func watchLeaseAddress(ctx context.Context, link netlink.Link) (<-chan error, er
 	})
 }
 
-// leaseAddressesOn counts the hook's addresses in the lease file at statePath
-// that the link still carries. Other addresses on a shared uplink do not
-// count. It returns errLeaseNotApplied when the hook failed to apply the
-// lease in the file.
-func leaseAddressesOn(statePath string, list func() ([]netlink.Addr, error)) (int, error) {
+type leaseLinkState struct {
+	addresses func() ([]netlink.Addr, error)
+	routes    func() ([]netlink.Route, error)
+}
+
+func leaseAddressesOnTheKernelLink(statePath string, link netlink.Link) func() (int, error) {
+	name := link.Attrs().Name
+	state := leaseLinkState{
+		addresses: func() ([]netlink.Addr, error) {
+			addresses, err := netlink.AddrList(link, netlink.FAMILY_V4)
+			if err != nil {
+				return nil, fmt.Errorf("list IPv4 addresses on %s: %w", name, err)
+			}
+
+			return addresses, nil
+		},
+		routes: func() ([]netlink.Route, error) {
+			routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{LinkIndex: link.Attrs().Index}, netlink.RT_FILTER_OIF)
+			if err != nil {
+				return nil, fmt.Errorf("list IPv4 routes on %s: %w", name, err)
+			}
+
+			return routes, nil
+		},
+	}
+
+	return func() (int, error) { return leaseAddressesHeldWithEveryLeaseRoute(statePath, state) }
+}
+
+// leaseAddressesHeldWithEveryLeaseRoute counts the hook's addresses in the
+// lease file at statePath that the link still carries. Other addresses on a
+// shared uplink do not count. It returns errLeaseNotApplied when the hook
+// failed to apply the lease in the file, and errIPTVLeaseRouteLost when the
+// link carries a lease address without a route the hook installed.
+func leaseAddressesHeldWithEveryLeaseRoute(statePath string, link leaseLinkState) (int, error) {
 	state, err := readLeaseState(statePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -59,7 +86,7 @@ func leaseAddressesOn(statePath string, list func() ([]netlink.Addr, error)) (in
 	if !state.Applied {
 		return 0, fmt.Errorf("%w: %s", errLeaseNotApplied, state.Failure)
 	}
-	addresses, err := list()
+	addresses, err := link.addresses()
 	if err != nil {
 		return 0, err
 	}
@@ -69,13 +96,35 @@ func leaseAddressesOn(statePath string, list func() ([]netlink.Addr, error)) (in
 			count++
 		}
 	}
+	if count == 0 {
+		return 0, nil
+	}
+	if err := requireEveryLeaseRoute(link, state.Lease.ManagedRoutes); err != nil {
+		return 0, err
+	}
 
 	return count, nil
 }
 
+func requireEveryLeaseRoute(link leaseLinkState, managed []netlink.Route) error {
+	if len(managed) == 0 {
+		return nil
+	}
+	routes, err := link.routes()
+	if err != nil {
+		return err
+	}
+	if missing := network.MissingLeaseRoutes(routes, managed); len(missing) > 0 {
+		return fmt.Errorf("%w: %v", errIPTVLeaseRouteLost, missing)
+	}
+
+	return nil
+}
+
 // leaseAddressWatch times how long the link has been without its lease
-// address, or with an unapplied lease. With a zero poll, the watch reads the
-// lease file only on address events and when the timer expires.
+// address or a lease route, or with an unapplied lease. With a zero poll,
+// the watch reads the lease file only on address events and when the timer
+// expires.
 type leaseAddressWatch struct {
 	linkIndex int
 	remaining func() (int, error)
@@ -133,9 +182,10 @@ func (watch *leaseAddressWatch) observe(update netlink.AddrUpdate) {
 	watch.check()
 }
 
-// check reports whether the link holds a lease address. The hook writes its
-// lease record after the kernel has announced the address, so a change is
-// judged again when the recovery timer expires.
+// check reports whether the link holds a lease address and every lease
+// route. The hook writes the lease file after the kernel announces the
+// address, and the watch judges a change again when the recovery timer
+// expires.
 func (watch *leaseAddressWatch) check() bool {
 	count, err := watch.remaining()
 	watch.cause = err
@@ -150,7 +200,7 @@ func (watch *leaseAddressWatch) check() bool {
 }
 
 func (watch *leaseAddressWatch) failure() error {
-	if errors.Is(watch.cause, errLeaseNotApplied) {
+	if watch.cause != nil {
 		return watch.cause
 	}
 

@@ -166,6 +166,16 @@ func leaseRouteIdentity(route netlink.Route) string {
 	return fmt.Sprintf("%s/%d/%d/%s", leaseRouteKey(route), route.Protocol, route.Scope, route.Gw)
 }
 
+// MissingLeaseRoutes returns the routes in managed that installed lacks.
+func MissingLeaseRoutes(installed, managed []netlink.Route) []netlink.Route {
+	present := make(map[string]bool, len(installed))
+	for _, route := range installed {
+		present[leaseRouteIdentity(route)] = true
+	}
+
+	return slices.DeleteFunc(slices.Clone(managed), func(route netlink.Route) bool { return present[leaseRouteIdentity(route)] })
+}
+
 // removeOtherAddresses retires every IPv4 address but desired from an owned
 // link. A borrowed link keeps its other addresses except the one the
 // previous lease put there.

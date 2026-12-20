@@ -56,6 +56,7 @@ jobs:
               privileged: true,
             }
           - { package: service, test: "TestSecondDaemonCannotTakeTheIPTVNetwork", privileged: true }
+          - { package: service, test: "TestLeaseWatchFindsTheLeaseRouteTheKernelLinkLostWhileTheAddressStayed", privileged: true }
           - {
               package: service,
               test: "TestStatic(RunReleasesOnlyWhatItAdded|RunTakesOverTheAddressOfAnEarlierBuild|RunOnItsOwnVLANRetiresStrayAddressesAndStops|RoutesReturnWithTheUplinkAddress|RoutesReturnWithTheDHCPLease|ReconcilerAdoptsUnmarkedRoutesBeforeTheFirstStartWritesItsMarker|ReconcilerRefusesUnmarkedRoutesAfterTheFirstStartWroteItsMarker|ReconcilerStopsItsNetlinkAddressReaderAfterTheRecordIsReleased)",
