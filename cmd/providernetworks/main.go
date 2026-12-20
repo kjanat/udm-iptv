@@ -146,8 +146,6 @@ func (d *download) Close() error {
 	return nil
 }
 
-// extract keeps the prefixes announced by the catalog systems, sorted by
-// system number and prefix.
 func extract(source io.Reader, catalogSystems map[string]bool) ([]config.ProviderNetwork, error) {
 	reader, err := gzip.NewReader(source)
 	if err != nil {
