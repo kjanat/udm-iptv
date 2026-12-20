@@ -323,6 +323,44 @@ test('ignores Go strings without two words', () => {
 	assert.deepEqual(groups, []);
 });
 
+test('ignores Go format strings with only fmt verbs and punctuation', () => {
+	const groups = groupsFromPatch(
+		'internal/config/v4_environment_file.go',
+		`\
+@@ -0,0 +1,5 @@
++\tv4EnvironmentFileCommentStart = "#\\x3b"
++\treturn fmt.Sprintf("%v; %v", systemErr, offlineErr)
++\treturn fmt.Sprintf("%s;%-8s; %[2]q", key, value)
++\treturn fmt.Sprintf("%d%%; %.2f", count, ratio)
++\treturn fmt.Sprintf("%s=%q; %s", key, value, rest)
+`,
+	);
+
+	assert.deepEqual(groups, []);
+});
+
+test('flags words next to words or fmt verbs across whitespace and punctuation', () => {
+	const groups = groupsFromPatch(
+		'internal/proxyinventory/inventory.go',
+		`\
+@@ -0,0 +1,5 @@
++\t\titem.Reason = fmt.Sprintf("system: %v; offline: %v", systemErr, offlineErr)
++\t\titem.Reason = fmt.Sprintf("system: %v, recorded: %v", systemErr, offlineErr)
++\t\titem.Reason = "system; offline"
++\treturn fmt.Sprintf("%s%s  remaining %s  %s", state, identity, remaining, keys)
++\t\tlines = append(lines, fmt.Sprintf("Networks %d–%d of %d", start+1, end, len(p.rows)))
+`,
+	);
+
+	assert.deepEqual(groups.map(group => [group.start, group.reasons]), [
+		[1, ['semicolon-joined prose']],
+		[2, ['stock technical wording']],
+		[3, ['semicolon-joined prose']],
+		[4, ['stock technical wording']],
+		[5, ['em dash']],
+	]);
+});
+
 test('ignores Go strings with shell syntax', () => {
 	const groups = groupsFromPatch(
 		'internal/service/terminal.go',

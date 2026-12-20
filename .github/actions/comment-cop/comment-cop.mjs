@@ -176,7 +176,10 @@ const TOP_LEVEL_DECL = /^(?:package|const|func|type|var)\b/;
 const GO_STRING = /"(?:[^"\\\n]|\\.)*"|`[^`]*`/g;
 const GO_STRUCT_TAG = /^`\w+:"/;
 const GO_TEST_FILE = /_test\.go$/;
-const PROSE_WORDS = /\p{L}+\s+\p{L}+/u;
+const GO_FORMAT_VERB = /%[-+# 0]*(?:\[\d+\])?(?:\d+|\*)?(?:\.(?:\[\d+\])?(?:\d+|\*)?)?(?:\[\d+\])?[A-Za-z%]/g;
+const GO_FORMAT_VERB_PLACEHOLDER = '\0';
+const WORD_NEXT_TO_WORD_OR_FORMAT_VERB_PLACEHOLDER =
+	/\p{L}+[,.:;!?]*\s[\s,.:;!?]*(?:\p{L}|\0)|\0[,.:;!?]*\s[\s,.:;!?]*\p{L}/u;
 const SHELL_SYNTAX = /;;|;\s*fi\b|;\s*exit\s+\d|[012]?>&[012]|>\s*\/dev\/null|\$(?:[{(@*#?]|\d|[A-Za-z_])/;
 const MD_ITEM = /^\s*(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|\||>\s)/;
 
@@ -273,7 +276,9 @@ function detailsFor(group, nextLine, sourceLines) {
 }
 
 /** @param {string} text */
-const isProseString = text => PROSE_WORDS.test(text) && !SHELL_SYNTAX.test(text);
+const isProseString = text =>
+	WORD_NEXT_TO_WORD_OR_FORMAT_VERB_PLACEHOLDER.test(text.replace(GO_FORMAT_VERB, GO_FORMAT_VERB_PLACEHOLDER))
+	&& !SHELL_SYNTAX.test(text);
 
 /** @param {string} line */
 function goProseStrings(line) {
@@ -1038,7 +1043,7 @@ if (import.meta.main) {
 		|| positional.length > 1 || (args.includes('--rules') && positional.length > 0);
 	if (invalid || args.includes('--help') || args.includes('-h')) {
 		console.log(
-			'usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go prose strings. A Go prose string holds two words with whitespace between them and has no shell syntax. Vendor paths, unsupported file types, Markdown code fences, Go struct tags and strings in Go test files are outside the source scan.\nPR descriptions are scanned in full. On a PR push, Comment Cop scans the commits that the push added. Opening or reopening a PR scans every commit. A local run scans every commit after <base-ref>.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.',
+			'usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go prose strings. A Go prose string holds a word next to another word or a fmt verb, with whitespace and optional punctuation between them, and has no shell syntax. Vendor paths, unsupported file types, Markdown code fences, Go struct tags and strings in Go test files are outside the source scan.\nPR descriptions are scanned in full. On a PR push, Comment Cop scans the commits that the push added. Opening or reopening a PR scans every commit. A local run scans every commit after <base-ref>.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.',
 		);
 		process.exitCode = invalid ? 2 : 0;
 	} else if (args.includes('--rules')) {
