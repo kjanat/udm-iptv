@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -202,6 +203,102 @@ func TestLeaseWatchForgivesAFailedRenewalTheNextRenewalFixes(t *testing.T) {
 	time.Sleep(watchTimeout / 4)
 	failed.Store(false)
 	watch.expectQuiet(t)
+}
+
+// hookDrivenLeaseLink stands in for the link and the lease file the DHCP
+// hook changes. Each address change sends the kernel's address event.
+type hookDrivenLeaseLink struct {
+	path      string
+	addresses atomic.Pointer[[]netlink.Addr]
+	watch     *addressWatch
+}
+
+func startHookDrivenLeaseWatch(t *testing.T, held string) *hookDrivenLeaseLink {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	link := &hookDrivenLeaseLink{
+		path:  filepath.Join(t.TempDir(), "lease.json"),
+		watch: &addressWatch{updates: make(chan netlink.AddrUpdate), failures: make(chan error, 1), cancel: cancel},
+	}
+	link.addresses.Store(&[]netlink.Addr{mustParseLeaseAddress(t, held)})
+	link.recordAppliedLease(t, "bound", held)
+	remaining := func() (int, error) {
+		return leaseAddressesOn(link.path, func() ([]netlink.Addr, error) { return *link.addresses.Load(), nil })
+	}
+	supervisor := &leaseAddressWatch{linkIndex: 7, remaining: remaining, timeout: watchTimeout, poll: watchTimeout / 4}
+	supervisor.check()
+	go supervisor.run(ctx, link.watch.updates, link.watch.failures)
+
+	return link
+}
+
+func mustParseLeaseAddress(t *testing.T, address string) netlink.Addr {
+	t.Helper()
+	parsed, err := netlink.ParseAddr(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return *parsed
+}
+
+func (link *hookDrivenLeaseLink) addAddress(t *testing.T, address string) {
+	t.Helper()
+	added := mustParseLeaseAddress(t, address)
+	link.addresses.Store(new(append(slices.Clone(*link.addresses.Load()), added)))
+	link.watch.updates <- addressUpdate(7, added.IP.String(), true)
+}
+
+func (link *hookDrivenLeaseLink) removeAddress(t *testing.T, address string) {
+	t.Helper()
+	removed := mustParseLeaseAddress(t, address)
+	link.addresses.Store(new(slices.DeleteFunc(slices.Clone(*link.addresses.Load()), func(held netlink.Addr) bool { return held.IP.Equal(removed.IP) })))
+	link.watch.updates <- addressUpdate(7, removed.IP.String(), false)
+}
+
+func (link *hookDrivenLeaseLink) recordAppliedLease(t *testing.T, action, address string) {
+	t.Helper()
+	lease := network.Lease{Action: action, Interface: "iptv", ManagedAddresses: []netlink.Addr{mustParseLeaseAddress(t, address)}}
+	if err := writeLeaseState(link.path, lease, "run", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (link *hookDrivenLeaseLink) forgetTheReleasedLease(t *testing.T) {
+	t.Helper()
+	if err := os.Remove(link.path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// When udhcpc rebinds, the hook runs deconfig and then bound. When it renews
+// onto a new address, the hook adds the new address and then retires the old
+// one. The hook rewrites the lease file after each address change, and the
+// watch sees the lease again within the recovery window.
+func TestLeaseWatchOutlivesTheHooksOwnRebindAndRenewalSequences(t *testing.T) {
+	t.Parallel()
+	rebind := startHookDrivenLeaseWatch(t, "10.207.101.2/20")
+	rebind.removeAddress(t, "10.207.101.2/20")
+	rebind.forgetTheReleasedLease(t)
+	rebind.addAddress(t, "10.207.101.3/20")
+	rebind.recordAppliedLease(t, "bound", "10.207.101.3/20")
+	rebind.watch.expectQuiet(t)
+
+	renewal := startHookDrivenLeaseWatch(t, "10.207.101.2/20")
+	renewal.addAddress(t, "10.207.101.3/20")
+	renewal.removeAddress(t, "10.207.101.2/20")
+	renewal.recordAppliedLease(t, "renew", "10.207.101.3/20")
+	renewal.watch.expectQuiet(t)
+}
+
+// A deconfig without a bound inside the recovery window is a real loss.
+func TestLeaseWatchEndsTheRunWhenNoBoundFollowsTheDeconfig(t *testing.T) {
+	t.Parallel()
+	released := startHookDrivenLeaseWatch(t, "10.207.101.2/20")
+	released.removeAddress(t, "10.207.101.2/20")
+	released.forgetTheReleasedLease(t)
+	released.watch.expectFailure(t, errIPTVAddressLost)
 }
 
 func TestLeaseAddressesOnCountsOnlyTheHooksAddresses(t *testing.T) {
