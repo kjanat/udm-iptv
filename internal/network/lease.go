@@ -73,10 +73,14 @@ func trackedRoute(route netlink.Route, tracked []netlink.Route) bool {
 	})
 }
 
+// Linux sets these route flags in its route dumps from carrier and hardware offload state.
+const kernelRouteStateFlags = unix.RTNH_F_DEAD | unix.RTNH_F_LINKDOWN | unix.RTNH_F_OFFLOAD | unix.RTNH_F_TRAP | unix.RTM_F_OFFLOAD | unix.RTM_F_TRAP | unix.RTM_F_OFFLOAD_FAILED
+
 // Netlink fills these defaults when reading a route back from the kernel.
 // Compare every remaining attribute so another owner's modified route is not
 // mistaken for the recorded route just because its destination still matches.
 func normalizedLeaseRoute(route netlink.Route) netlink.Route {
+	route.Flags &^= kernelRouteStateFlags
 	if route.Table == 0 {
 		route.Table = unix.RT_TABLE_MAIN
 	}

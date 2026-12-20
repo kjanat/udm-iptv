@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/vishvananda/netlink"
@@ -159,6 +160,34 @@ func TestKernelBorrowedLeasePreservesForeignDHCPRoute(t *testing.T) {
 	if len(routes) != 1 || !trackedRoute(routes[0], []netlink.Route{foreign}) {
 		t.Fatalf("foreign DHCP route changed: %v", routes)
 	}
+}
+
+func TestKernelBorrowedLeaseRenewsAndClearsItsRoutesWithoutCarrier(t *testing.T) {
+	enterPrivateNamespace(t)
+	if err := netlink.LinkAdd(&netlink.Veth{Name: "iptv-nc", PeerName: "iptv-nc-peer"}); err != nil {
+		t.Fatal(err)
+	}
+	link := kernelLink(t, "iptv-nc")
+	lease := testLease()
+	lease.Interface = link.Attrs().Name
+	lease.Action = "bound"
+	mustApplyLease(t, &lease, Lease{})
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{LinkIndex: link.Attrs().Index, Protocol: routeProtocolDHCP}, netlink.RT_FILTER_OIF|netlink.RT_FILTER_PROTOCOL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) == 0 || !slices.ContainsFunc(routes, func(route netlink.Route) bool { return route.Flags&unix.RTNH_F_LINKDOWN != 0 }) {
+		t.Fatalf("the kernel reported the DHCP routes of a link without carrier without RTNH_F_LINKDOWN: %+v", routes)
+	}
+	renewed := testLease()
+	renewed.Interface = lease.Interface
+	if err := ApplyLease(&renewed, lease, LeaseRouting{Policy: config.RoutesAllowDefault}); err != nil {
+		t.Fatalf("renewal without carrier refused the routes of the previous lease: %v", err)
+	}
+	checkLease(t, link, renewed.Address, 1)
+	deconfig := Lease{Action: "deconfig", Interface: lease.Interface}
+	mustApplyLease(t, &deconfig, renewed)
+	checkCleared(t, link)
 }
 
 func TestKernelVLANRequiresOwnership(t *testing.T) {

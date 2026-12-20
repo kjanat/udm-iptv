@@ -971,29 +971,59 @@ func TestBorrowedLeaseRetiresOnlyRecordedRoutes(t *testing.T) {
 	}
 }
 
-func TestBorrowedLeasePreservesForeignReplacement(t *testing.T) {
-	for _, field := range []string{"gateway", "source", "mtu"} {
-		t.Run(field, func(t *testing.T) {
-			checkForeignReplacement(t, field)
+func TestBorrowedLeaseOwnsItsRoutesWhileTheKernelReportsLinkOrOffloadState(t *testing.T) {
+	for name, flags := range map[string]int{
+		"linkdown":           unix.RTNH_F_LINKDOWN,
+		"linkdown and dead":  unix.RTNH_F_LINKDOWN | unix.RTNH_F_DEAD,
+		"nexthop offload":    unix.RTNH_F_OFFLOAD | unix.RTNH_F_TRAP,
+		"route offload":      unix.RTM_F_OFFLOAD | unix.RTM_F_TRAP,
+		"route offload fail": unix.RTM_F_OFFLOAD_FAILED,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, ops := borrowedFixture()
+			lease := testLease()
+			if err := applyLeaseChange(&lease, Lease{}, LeaseRouting{Policy: config.RoutesAllowDefault}, ops); err != nil {
+				t.Fatal(err)
+			}
+			for i := range fixture.routes {
+				fixture.routes[i].Flags |= flags
+			}
+			renewed := testLease()
+			if err := applyLeaseChange(&renewed, lease, LeaseRouting{Policy: config.RoutesAllowDefault}, ops); err != nil {
+				t.Fatalf("renewal refused the routes of the previous lease with kernel flags %#x: %v", flags, err)
+			}
+			deconfig := Lease{Action: "deconfig", Interface: lease.Interface}
+			if err := applyLeaseChange(&deconfig, renewed, LeaseRouting{Policy: config.RoutesAllowDefault}, ops); err != nil {
+				t.Fatal(err)
+			}
+			if len(fixture.routes) != 0 {
+				t.Fatalf("deconfig left the routes of the lease with kernel flags %#x: %v", flags, describeRoutes(fixture.routes))
+			}
 		})
 	}
 }
 
-func checkForeignReplacement(t *testing.T, field string) {
+func TestBorrowedLeasePreservesForeignReplacement(t *testing.T) {
+	for field, replace := range map[string]func(*netlink.Route){
+		"gateway": func(route *netlink.Route) { route.Gw = net.ParseIP("192.0.2.254").To4() },
+		"source":  func(route *netlink.Route) { route.Src = net.ParseIP("192.0.2.99").To4() },
+		"mtu":     func(route *netlink.Route) { route.MTU = 1400 },
+		"onlink":  func(route *netlink.Route) { route.Flags |= unix.RTNH_F_ONLINK },
+	} {
+		t.Run(field, func(t *testing.T) {
+			checkForeignReplacement(t, replace)
+		})
+	}
+}
+
+func checkForeignReplacement(t *testing.T, replace func(*netlink.Route)) {
 	t.Helper()
 	fixture, ops := borrowedFixture()
 	lease := testLease()
 	if err := applyLeaseChange(&lease, Lease{}, LeaseRouting{Policy: config.RoutesAllowDefault}, ops); err != nil {
 		t.Fatal(err)
 	}
-	switch field {
-	case "gateway":
-		fixture.routes[0].Gw = net.ParseIP("192.0.2.254").To4()
-	case "source":
-		fixture.routes[0].Src = net.ParseIP("192.0.2.99").To4()
-	case "mtu":
-		fixture.routes[0].MTU = 1400
-	}
+	replace(&fixture.routes[0])
 	replaced := fixture.routes[0]
 	fixture.changes = nil
 	renewed := testLease()
