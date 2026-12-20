@@ -3,13 +3,22 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"github.com/kjanat/udm-iptv/internal/atomicfile"
 	"github.com/kjanat/udm-iptv/internal/config"
 	"github.com/kjanat/udm-iptv/internal/config/configtest"
+	"github.com/kjanat/udm-iptv/internal/filemode"
 )
 
 func TestRoutineSuccessDoesNotConsumeTelemetry(t *testing.T) {
@@ -58,6 +67,80 @@ func TestWarningCoalescingSurvivesProcesses(t *testing.T) {
 	}
 	if got := r.warningOccurrences("different failure", now); got != 1 {
 		t.Fatal("a distinct warning was suppressed")
+	}
+}
+
+func TestWarningCoalescingStartsOverAfterMalformedState(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		content []byte
+	}{
+		{"truncated JSON", []byte(`{"a":{"sent":`)},
+		{"oversized state", bytes.Repeat([]byte(" "), warningFileSize+1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			if err := atomicfile.Write(filepath.Join(directory, "telemetry-warnings.rate"), test.content, filemode.PrivateFile); err != nil {
+				t.Fatal(err)
+			}
+			r := &Reporter{stateDir: directory}
+			if got := r.warningOccurrences("DHCP retry", time.Now()); got != 1 {
+				t.Fatalf("first warning over malformed state count = %d, want 1", got)
+			}
+			if got := r.warningOccurrences("DHCP retry", time.Now()); got != 0 {
+				t.Fatalf("repeat warning after the rewrite count = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func TestWarningCoalescingReadsStateFollowedByStaleBytesFromALongerRewrite(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	now := time.Now()
+	digest := sha256.Sum256([]byte("DHCP retry"))
+	state, err := json.Marshal(map[string]warningRecord{hex.EncodeToString(digest[:]): {Sent: now.Add(-warningInterval), Pending: 4}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := append(append(state, '\n'), []byte(`"stale":{"sent":"2026-01-01T00:00:00Z","pending":9}}`+"\n")...)
+	if err := atomicfile.Write(filepath.Join(directory, "telemetry-warnings.rate"), content, filemode.PrivateFile); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reporter{stateDir: directory}
+	if got := r.warningOccurrences("DHCP retry", now); got != 5 {
+		t.Fatalf("coalesced count over stale trailing bytes = %d, want 5", got)
+	}
+}
+
+func TestPersistedWarningReportsAnUnencodableTimeAndLeavesTheStateFile(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	r := &Reporter{stateDir: directory}
+	now := time.Now()
+	if got := r.warningOccurrences("DHCP retry", now); got != 1 {
+		t.Fatalf("first warning count = %d, want 1", got)
+	}
+	path := filepath.Join(directory, "telemetry-warnings.rate")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := persistedWarning(directory, "unencodable", time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)); err == nil || !strings.Contains(err.Error(), "encode warnings") {
+		t.Fatalf("warning at year 10000 = %v, want an encode failure", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("failed encode altered warnings: %q, %v", after, err)
+	}
+}
+
+func TestWarningRecordsReportAReadFailure(t *testing.T) {
+	t.Parallel()
+	if _, err := loadWarningRecordsOrStartOverWhenMalformed(iotest.ErrReader(errInjectedStateFileFailure)); !errors.Is(err, errInjectedStateFileFailure) {
+		t.Fatalf("load over a failing reader = %v", err)
 	}
 }
 

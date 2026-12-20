@@ -49,7 +49,7 @@ type deliveryFailureCountForObservationReport struct {
 	Count    uint64                  `json:"count"`
 }
 
-var sentinelErrorsDescribingMalformedTelemetryData = []error{errRateClock, errRateRecord, errStateTooLarge, errInvalidIdentity, io.EOF, io.ErrUnexpectedEOF}
+var sentinelErrorsDescribingMalformedTelemetryData = []error{errStateTooLarge, errInvalidIdentity, io.EOF, io.ErrUnexpectedEOF}
 
 func errorDescribesMalformedTelemetryData(err error) bool {
 	for _, sentinel := range sentinelErrorsDescribingMalformedTelemetryData {

@@ -126,7 +126,7 @@ func exhaustDailyLogBudget(t *testing.T, r *Reporter) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, _ := (rateRecord{}).rollOver(time.Now())
+	record := (rateRecord{}).rollOver(time.Now())
 	record.usedDay = logsPerMinute * dailyBudgetFactor
 	err = budget.write(record)
 	budget.release()

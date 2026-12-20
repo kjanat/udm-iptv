@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -108,39 +109,33 @@ func persistedWarning(directory, key string, now time.Time) (uint64, error) {
 		return 0, err
 	}
 	defer budget.release()
-	records, err := loadWarningRecords(budget.file)
+	records, err := loadWarningRecordsOrStartOverWhenMalformed(budget.file)
 	if err != nil {
 		return 0, err
 	}
 	count := coalesceWarning(records, key, now)
-	if _, err := budget.file.Seek(0, io.SeekStart); err != nil {
-		return 0, fmt.Errorf("seek warnings: %w", err)
+	encoded, err := json.Marshal(records)
+	if err != nil {
+		return 0, fmt.Errorf("encode warnings: %w", err)
 	}
-	if err := budget.file.Truncate(0); err != nil {
-		return 0, fmt.Errorf("truncate warnings: %w", err)
-	}
-	if err := json.NewEncoder(budget.file).Encode(records); err != nil {
-		return 0, fmt.Errorf("write warnings: %w", err)
+	if err := rewriteStateFileInPlaceUnderLock(budget.file, append(encoded, '\n')); err != nil {
+		return 0, fmt.Errorf("rewrite warnings: %w", err)
 	}
 	return count, nil
 }
 
-func loadWarningRecords(file io.Reader) (map[string]warningRecord, error) {
-	records := make(map[string]warningRecord)
+func loadWarningRecordsOrStartOverWhenMalformed(file io.Reader) (map[string]warningRecord, error) {
 	data, err := io.ReadAll(io.LimitReader(file, warningFileSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read warnings: %w", err)
 	}
-	if len(data) > warningFileSize {
-		return nil, errStateTooLarge
+	return decodeFirstWarningRecordsValueOrStartOver(data), nil
+}
+
+func decodeFirstWarningRecordsValueOrStartOver(data []byte) map[string]warningRecord {
+	var records map[string]warningRecord
+	if len(data) <= warningFileSize && json.NewDecoder(bytes.NewReader(data)).Decode(&records) == nil && records != nil {
+		return records
 	}
-	if len(data) != 0 {
-		if err := json.Unmarshal(data, &records); err != nil {
-			return nil, fmt.Errorf("decode warnings: %w", err)
-		}
-	}
-	if records == nil {
-		records = make(map[string]warningRecord)
-	}
-	return records, nil
+	return make(map[string]warningRecord)
 }

@@ -217,8 +217,6 @@ func TestDeliveryFailureClassificationByErrorIdentity(t *testing.T) {
 		{"report not queued", fmt.Errorf("queue configuration: %w", errResearchNotQueued), deliveryFailureReportNotQueued},
 		{"report not flushed", errResearchNotFlushed, deliveryFailureFlushTimeout},
 		{"state locked", fmt.Errorf("lock telemetry state: %w", unix.EWOULDBLOCK), deliveryFailureStateLocked},
-		{"budget clock", errRateClock, deliveryFailureMalformedData},
-		{"negative budget counters", errRateRecord, deliveryFailureMalformedData},
 		{"state too large", errStateTooLarge, deliveryFailureMalformedData},
 		{"invalid identity", errInvalidIdentity, deliveryFailureMalformedData},
 		{"empty state", io.EOF, deliveryFailureMalformedData},

@@ -519,7 +519,7 @@ func TestPersistentLimitsAndRevokedConsent(t *testing.T) {
 		}
 	}
 	assertEqual(t, "budget after exhaustion", allowPersistedReason(dir, "errors", 5, now) == nil, false)
-	assertEqual(t, "budget after clock rollback", allowPersistedReason(dir, "errors", 5, now.Add(-time.Hour)) == nil, false)
+	assertEqual(t, "budget after the clock stepped back an hour", allowPersistedReason(dir, "errors", 5, now.Add(-time.Hour)) == nil, true)
 	assertEqual(t, "budget in the next window", allowPersistedReason(dir, "errors", 5, now.Add(time.Minute)) == nil, true)
 	path := filepath.Join(dir, "config.json")
 	value := configtest.Custom()
