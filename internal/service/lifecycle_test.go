@@ -165,10 +165,10 @@ func TestFailedUnitJobErrorNamesTheJobType(t *testing.T) {
 			run := map[string]func(context.Context) error{"start": lifecycle.Start, "restart": lifecycle.Restart, "stop": lifecycle.Stop}[jobType]
 			err := run(t.Context())
 			if !errors.Is(err, errJobNotDone) {
-				t.Fatalf("error = %v; want errJobNotDone", err)
+				t.Fatalf("error = %v, want errJobNotDone", err)
 			}
 			if want := jobType + " finished with status failed for udm-iptv.service"; err.Error() != want {
-				t.Fatalf("error = %q; want %q", err, want)
+				t.Fatalf("error = %q, want %q", err, want)
 			}
 		})
 	}

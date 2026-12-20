@@ -35,15 +35,15 @@ func TestStopAndRestartSubmitTheirOwnJobType(t *testing.T) {
 				t.Fatal(err)
 			}
 			if want := []string{name + " udm-iptv.service"}; !reflect.DeepEqual(bus.calls, want) {
-				t.Fatalf("calls = %v; want %v", bus.calls, want)
+				t.Fatalf("calls = %v, want %v", bus.calls, want)
 			}
 			failing := &lifecycleBus{serviceJobStatus: "failed"}
 			err := run(t.Context(), failing, Unit)
 			if !errors.Is(err, errJobNotDone) {
-				t.Fatalf("error = %v; want errJobNotDone", err)
+				t.Fatalf("error = %v, want errJobNotDone", err)
 			}
 			if want := name + " finished with status failed for udm-iptv.service"; err.Error() != want {
-				t.Fatalf("error = %q; want %q", err, want)
+				t.Fatalf("error = %q, want %q", err, want)
 			}
 		})
 	}
@@ -55,10 +55,10 @@ func TestUnitJobWaitEndsWithTheContext(t *testing.T) {
 	cancel()
 	err := Restart(ctx, unansweredSystemdUnitJobConnection{}, Unit)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v; want context.Canceled", err)
+		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 	if want := "wait for restart job for udm-iptv.service: context canceled"; err.Error() != want {
-		t.Fatalf("error = %q; want %q", err, want)
+		t.Fatalf("error = %q, want %q", err, want)
 	}
 }
 
@@ -67,9 +67,9 @@ func TestStopOfAMissingUnitReportsNoSuchUnit(t *testing.T) {
 	missing := unansweredSystemdUnitJobConnection{submitError: dbus.Error{Name: "org.freedesktop.systemd1.NoSuchUnit"}}
 	err := Stop(t.Context(), missing, Unit)
 	if !NoSuchUnit(err) {
-		t.Fatalf("error = %v; want NoSuchUnit", err)
+		t.Fatalf("error = %v, want NoSuchUnit", err)
 	}
 	if want := "submit stop job for udm-iptv.service: org.freedesktop.systemd1.NoSuchUnit"; err.Error() != want {
-		t.Fatalf("error = %q; want %q", err, want)
+		t.Fatalf("error = %q, want %q", err, want)
 	}
 }

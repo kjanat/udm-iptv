@@ -76,7 +76,7 @@ func TestStaticNetworkRestorationReportsAClosedAddressSubscriptionOnlyWhileRunni
 	select {
 	case err := <-failures:
 		if !errors.Is(err, errAddressSubscriptionClosed) {
-			t.Fatalf("failure = %v; want %v", err, errAddressSubscriptionClosed)
+			t.Fatalf("failure = %v, want %v", err, errAddressSubscriptionClosed)
 		}
 	default:
 		t.Fatal("a closed address subscription reported no failure")
