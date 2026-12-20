@@ -165,7 +165,7 @@ func TestCaptureEvidenceFinishAfterTheDeadlineWaitsForTheStoppedJournalToClose(t
 		t.Fatal(err)
 	}
 	if len(events) != 1 || events[0].Log != "written after journalctl stopped" {
-		t.Fatalf("drain after the capture deadline lost the late record or reported cancellation: %+v", events)
+		t.Fatalf("drain after the capture deadline lost the late journal event or reported cancellation: %+v", events)
 	}
 	if strings.Contains(events[0].Message, "cancelled") {
 		t.Fatalf("drain reported cancellation: %+v", events[0])

@@ -152,7 +152,7 @@ func TestJournalDrainAfterCancellationWritesEveryQueuedRecordFirst(t *testing.T)
 				t.Fatalf("closed=%t: drained %d events, want %d: %+v", closed, len(output), want, output)
 			}
 			for index := range queued {
-				assertEqual(t, "queued record", output[index].Log, "queued "+strconv.Itoa(index))
+				assertEqual(t, "queued event", output[index].Log, "queued "+strconv.Itoa(index))
 			}
 			if !closed {
 				assertDiagnosticDetails(t, output[queued].Message, "Journal drain cancelled before the stream closed")

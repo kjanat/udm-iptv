@@ -126,8 +126,8 @@ func (application *Collector) Capture(ctx context.Context, options Options) (res
 	}, write)
 }
 
-// finish is registered before collecting snapshots, so every return preserves
-// available evidence before closing its writers.
+// finish runs on every return and writes queued journal events and markers
+// before the writers close.
 type captureEvidence struct {
 	markers  *markerReader
 	logs     <-chan Event
@@ -312,7 +312,7 @@ func finalSnapshotEvent(result finalSnapshotCollectionResult, err error, resultW
 	case err != nil:
 		return Event{Time: time.Now().UTC(), Type: EventError, Message: "Final snapshot unavailable: " + err.Error()}
 	case result.collectionTimeoutExceeded:
-		return Event{Time: result.snapshot.Timestamp, Type: EventPartialFinal, Snapshot: &result.snapshot, Message: fmt.Sprintf("Final snapshot collection exceeded its %s budget; collectors still running at that point report their errors in the snapshot.", budget.collection)}
+		return Event{Time: result.snapshot.Timestamp, Type: EventPartialFinal, Snapshot: &result.snapshot, Message: fmt.Sprintf("Final snapshot collection exceeded its %s budget. Collectors still running at that point report their errors in the snapshot.", budget.collection)}
 	}
 
 	return Event{Time: result.snapshot.Timestamp, Type: EventFinal, Snapshot: &result.snapshot}
@@ -371,7 +371,6 @@ func sampleInterval(verbosity string) time.Duration {
 	return normalSampleInterval
 }
 
-// sampleSnapshots records periodic snapshots until the capture window closes.
 func (application *Collector) sampleSnapshots(ctx context.Context, options Options, markers *markerReader, logs <-chan Event, write func(Event) error) error {
 	ticker := time.NewTicker(sampleInterval(options.Verbosity))
 	defer ticker.Stop()

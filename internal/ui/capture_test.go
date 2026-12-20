@@ -90,11 +90,11 @@ func TestCaptureModelSeparatesPartialFinalSnapshotFromFailure(t *testing.T) {
 			t.Parallel()
 			model := refreshedCaptureModel(t, fixture.file, fixture.content)
 			if !model.done || model.failed || model.finalSnapshotPartial != fixture.partial {
-				t.Fatalf("done=%t failed=%t partial=%t, want done, not failed, partial=%t", model.done, model.failed, model.finalSnapshotPartial, fixture.partial)
+				t.Fatalf("done=%t failed=%t partial=%t, want done=true failed=false partial=%t", model.done, model.failed, model.finalSnapshotPartial, fixture.partial)
 			}
 			header := model.header()
 			if !strings.Contains(header, "capture complete") || strings.Contains(header, "final snapshot partial") != fixture.partial {
-				t.Fatalf("header %q does not report partial=%t", header, fixture.partial)
+				t.Fatalf("header %q, want partial=%t", header, fixture.partial)
 			}
 		})
 	}
