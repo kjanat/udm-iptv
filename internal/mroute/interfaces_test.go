@@ -41,7 +41,7 @@ func TestInterfaceRegistrationEvidence(t *testing.T) {
 			files := fstest.MapFS{"vif": {Data: []byte(test.kernelTable)}}
 			table := ReadInterfacesFromFileSystem(files, "vif")
 			if table.KernelTableWithDottedAddresses != test.tableWithDottedAddresses {
-				t.Fatalf("kernel evidence = %q, want %q", table.KernelTableWithDottedAddresses, test.tableWithDottedAddresses)
+				t.Fatalf("kernel table = %q, want %q", table.KernelTableWithDottedAddresses, test.tableWithDottedAddresses)
 			}
 			err := table.Check([]string{"iptv", "br0", "br2"})
 			if test.want == "" {
@@ -67,7 +67,7 @@ func TestInterfaceCheckSeparatesUnreadableTablesFromMissingInterfaces(t *testing
 func TestInterfaceEvidenceRejectsOversize(t *testing.T) {
 	table := ReadInterfacesFromFileSystem(fstest.MapFS{"vif": {Data: []byte("Interface\n" + strings.Repeat(" ", readLimit))}}, "vif")
 	if table.Error == "" || len(table.KernelTableWithDottedAddresses) != readLimit {
-		t.Fatalf("oversize evidence: error=%q bytes=%d", table.Error, len(table.KernelTableWithDottedAddresses))
+		t.Fatalf("oversize table: error=%q bytes=%d", table.Error, len(table.KernelTableWithDottedAddresses))
 	}
 }
 
@@ -122,7 +122,7 @@ func TestInterfaceTableShowsVIFAddressesAsDottedQuads(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			table := ReadInterfacesFromFileSystem(fstest.MapFS{"vif": {Data: []byte(test.kernelTable)}}, "vif")
 			if table.KernelTableWithDottedAddresses != test.tableWithDottedAddresses {
-				t.Fatalf("kernel evidence = %q, want %q", table.KernelTableWithDottedAddresses, test.tableWithDottedAddresses)
+				t.Fatalf("kernel table = %q, want %q", table.KernelTableWithDottedAddresses, test.tableWithDottedAddresses)
 			}
 			if test.wantError == "" {
 				if table.Error != "" || !slices.Equal(table.Names, test.wantNames) {
@@ -142,7 +142,7 @@ func TestOversizeInterfaceTableShowsVIFAddressesAsDottedQuads(t *testing.T) {
 	kernelTable := routerVIFs + strings.Repeat(" ", readLimit)
 	table := ReadInterfacesFromFileSystem(fstest.MapFS{"vif": {Data: []byte(kernelTable)}}, "vif")
 	if !strings.HasPrefix(table.KernelTableWithDottedAddresses, routerVIFsWithDottedAddresses) || strings.Contains(table.KernelTableWithDottedAddresses, "010AA8C0") {
-		t.Fatal("oversize evidence lost the dotted addresses or kept the kernel hex addresses")
+		t.Fatal("oversize table lost the dotted addresses or kept the kernel hex addresses")
 	}
 	if table.Error != "read vif: "+errTruncated.Error() {
 		t.Fatalf("error = %q", table.Error)
