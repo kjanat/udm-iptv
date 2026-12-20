@@ -2,6 +2,7 @@ package firmware
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -49,24 +50,26 @@ func orderedModels(boards map[string]bool) []modelBoard {
 	return ordered
 }
 
-func catalogModels(entries []catalogRelease, selected string, cutoff time.Time, track Track) ([]modelBoard, error) {
+func catalogModels(lookup catalogLookup, requested modelBoard, cutoff time.Time, track Track, log io.Writer) ([]modelBoard, error) {
+	if requested.Name != modelAll {
+		return []modelBoard{requested}, nil
+	}
+	entries, err := lookup.product()
+	if err != nil {
+		return nil, err
+	}
 	boards := map[string]bool{}
 	for _, entry := range entries {
-		version, _, _ := strings.Cut(strings.TrimPrefix(entry.Version, "v"), "+")
-		if entry.Created.After(cutoff) || !track.carries(entry.Channel) || !track.accepts(version) {
+		if !track.candidate(entry, cutoff) {
 			continue
 		}
 		if !validPlatform(entry.Platform) {
-			return nil, fmt.Errorf("%w: platform %q", errInvalidReleaseMetadata, entry.Platform)
+			if _, err := fmt.Fprintf(log, "Skipped firmware catalog entry %s with invalid platform %q\n", entry.ID, entry.Platform); err != nil {
+				return nil, fmt.Errorf("report skipped firmware catalog entry: %w", err)
+			}
+			continue
 		}
 		boards[entry.Platform] = true
-	}
-	if selected != modelAll {
-		board, err := boardFor(selected)
-		if err != nil || !boards[board] {
-			return nil, fmt.Errorf("%w: %s", errUnknownModel, selected)
-		}
-		return []modelBoard{{selected, board}}, nil
 	}
 	if len(boards) == 0 {
 		return nil, errCatalogPairRequired

@@ -43,7 +43,7 @@ func TestDiscoveryTracksFilterChannelsAndPrereleases(t *testing.T) {
 	}{
 		{ReleaseTrack(), "5.0.0", "5.1.0"}, {BetaTrack(), "6.0.0-rc.1", "6.0.0-rc.2"},
 	} {
-		matrix, err := Discover(t.Context(), client, "https://example.invalid/catalog", testImage, "udmpro", cutoff, test.track)
+		matrix, err := Discover(t.Context(), client, "https://example.invalid/catalog", testImage, "udmpro", cutoff, test.track, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}

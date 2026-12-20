@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,9 @@ const (
 	releasesInPair = 2
 	// catalogResponseLimit bounds the firmware catalog HTTP response body.
 	catalogResponseLimit = 16 << 20
+	// The catalog API ignores offset, page and skip parameters and returns at
+	// most this many entries per query.
+	catalogEntryLimit = 1000
 	// channelRelease and channelBeta are Ubiquiti's names for the channels that
 	// carry console firmware.
 	channelRelease = "release"
@@ -38,14 +42,15 @@ const (
 )
 
 var (
-	errUnknownModel           = errors.New("unknown model")
-	errInvalidImageRepository = errors.New("invalid image repository")
-	errReleasePairRequired    = errors.New("two firmware releases required")
-	errInvalidReleaseMetadata = errors.New("invalid firmware metadata")
-	errUnorderedReleases      = errors.New("firmware releases must be distinct and ascending")
-	errCatalogStatus          = errors.New("firmware catalog")
-	errCatalogPairRequired    = errors.New("two firmware releases required on the selected track")
-	errPublishedPairRequired  = errors.New("two published firmware versions required")
+	errUnknownModel             = errors.New("unknown model")
+	errInvalidImageRepository   = errors.New("invalid image repository")
+	errReleasePairRequired      = errors.New("two firmware releases required")
+	errInvalidReleaseMetadata   = errors.New("invalid firmware metadata")
+	errUnorderedReleases        = errors.New("firmware releases must be distinct and ascending")
+	errCatalogStatus            = errors.New("firmware catalog")
+	errCatalogPairRequired      = errors.New("two firmware releases required on the selected track")
+	errPublishedPairRequired    = errors.New("two published firmware versions required")
+	errCatalogEntryLimitReached = errors.New("firmware catalog response reached its entry limit")
 )
 
 var models = []struct{ Name, Board string }{
@@ -78,6 +83,7 @@ type Matrix struct {
 }
 
 type catalogRelease struct {
+	ID       string    `json:"id"`
 	Platform string    `json:"platform"`
 	Channel  string    `json:"channel"`
 	Version  string    `json:"version"`
@@ -232,69 +238,134 @@ func (track Track) ValidatePair(model string, releases []Release) error {
 	return nil
 }
 
-// Discover fetches the latest firmware pairs on track from endpoint.
-func Discover(ctx context.Context, client *http.Client, endpoint, image, model string, cutoff time.Time, track Track) (Matrix, error) {
+// Discover fetches the latest firmware pairs on track from endpoint and writes
+// one line to log for each catalog entry it skips.
+func Discover(ctx context.Context, client *http.Client, endpoint, image, model string, cutoff time.Time, track Track, log io.Writer) (Matrix, error) {
 	address, err := url.Parse(endpoint)
 	if err != nil {
 		return Matrix{}, fmt.Errorf("parse firmware catalog endpoint %s: %w", endpoint, err)
 	}
-	query := address.Query()
+	lookup := catalogLookup{
+		product: func() ([]catalogRelease, error) {
+			return fetchCatalogEntries(ctx, client, catalogQueryAddress(*address))
+		},
+		platform: func(board string) ([]catalogRelease, error) {
+			entries, err := fetchCatalogEntries(ctx, client, catalogQueryAddress(*address, "eq~~platform~~"+board))
+			if err != nil {
+				return nil, err
+			}
+			if len(entries) >= catalogEntryLimit {
+				return nil, fmt.Errorf("%w: %d entries for %s", errCatalogEntryLimitReached, len(entries), board)
+			}
+
+			return entries, nil
+		},
+	}
+
+	return track.selectCatalog(lookup, image, model, cutoff, log)
+}
+
+type catalogLookup struct {
+	product  func() ([]catalogRelease, error)
+	platform func(board string) ([]catalogRelease, error)
+}
+
+func catalogQueryAddress(endpoint url.URL, filters ...string) string {
+	query := endpoint.Query()
 	query.Add("filter", "eq~~product~~unifi-dream")
-	// The channel is filtered here rather than in the query, which takes one
-	// equality per field.
+	// The catalog API honours one equality per field, and the beta track spans
+	// two channels.
+	for _, filter := range filters {
+		query.Add("filter", filter)
+	}
 	query.Set("sort", "-created")
-	query.Set("limit", "1000")
-	address.RawQuery = query.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	query.Set("limit", strconv.Itoa(catalogEntryLimit))
+	endpoint.RawQuery = query.Encode()
+
+	return endpoint.String()
+}
+
+func fetchCatalogEntries(ctx context.Context, client *http.Client, address string) ([]catalogRelease, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return Matrix{}, fmt.Errorf("build firmware catalog request: %w", err)
+		return nil, fmt.Errorf("build firmware catalog request: %w", err)
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return Matrix{}, fmt.Errorf("fetch firmware catalog: %w", err)
+		return nil, fmt.Errorf("fetch firmware catalog: %w", err)
 	}
-	matrix, result := discoverFromResponse(response, image, model, cutoff, track)
+	entries, result := catalogEntriesFromResponse(response)
 	if closeErr := response.Body.Close(); closeErr != nil {
 		result = errors.Join(result, fmt.Errorf("close firmware catalog response: %w", closeErr))
 	}
 
-	return matrix, result
+	return entries, result
 }
 
-func discoverFromResponse(response *http.Response, image, model string, cutoff time.Time, track Track) (Matrix, error) {
+func catalogEntriesFromResponse(response *http.Response) ([]catalogRelease, error) {
 	if response.StatusCode != http.StatusOK {
-		return Matrix{}, fmt.Errorf("%w: HTTP %d", errCatalogStatus, response.StatusCode)
+		return nil, fmt.Errorf("%w: HTTP %d", errCatalogStatus, response.StatusCode)
 	}
 
-	return track.SelectCatalog(io.LimitReader(response.Body, catalogResponseLimit), image, model, cutoff)
+	return decodeCatalog(io.LimitReader(response.Body, catalogResponseLimit))
 }
 
 // SelectCatalog picks the latest two stable, non-prerelease firmware versions
 // per model from a catalog API response.
-func SelectCatalog(reader io.Reader, image, model string, cutoff time.Time) (Matrix, error) {
-	return ReleaseTrack().SelectCatalog(reader, image, model, cutoff)
+func SelectCatalog(reader io.Reader, image, model string, cutoff time.Time, log io.Writer) (Matrix, error) {
+	return ReleaseTrack().SelectCatalog(reader, image, model, cutoff, log)
 }
 
-// SelectCatalog picks the latest two firmware versions on this track per model.
-func (track Track) SelectCatalog(reader io.Reader, image, model string, cutoff time.Time) (Matrix, error) {
-	err := validateCatalogSelectors(image, model)
-	if err != nil {
-		return Matrix{}, err
-	}
+// SelectCatalog picks the latest two firmware versions on this track per model
+// and writes one line to log for each catalog entry it skips.
+func (track Track) SelectCatalog(reader io.Reader, image, model string, cutoff time.Time, log io.Writer) (Matrix, error) {
 	entries, err := decodeCatalog(reader)
 	if err != nil {
 		return Matrix{}, err
 	}
-	if track.pinned() {
-		return selectPinnedCatalog(entries, image, model, cutoff)
+
+	return track.selectCatalog(catalogDocumentLookup(entries), image, model, cutoff, log)
+}
+
+func catalogDocumentLookup(entries []catalogRelease) catalogLookup {
+	return catalogLookup{
+		product: func() ([]catalogRelease, error) { return entries, nil },
+		platform: func(board string) ([]catalogRelease, error) {
+			var matched []catalogRelease
+			for _, entry := range entries {
+				// The catalog API matches platform filters case-insensitively.
+				if strings.EqualFold(entry.Platform, board) {
+					matched = append(matched, entry)
+				}
+			}
+
+			return matched, nil
+		},
 	}
-	devices, err := catalogModels(entries, model, cutoff, track)
+}
+
+func (track Track) selectCatalog(lookup catalogLookup, image, model string, cutoff time.Time, log io.Writer) (Matrix, error) {
+	requested, err := validateCatalogSelectors(image, model)
+	if err != nil {
+		return Matrix{}, err
+	}
+	if track.pinned() {
+		return selectPinnedCatalog(lookup, image, requested, cutoff)
+	}
+	devices, err := catalogModels(lookup, requested, cutoff, track, log)
 	if err != nil {
 		return Matrix{}, err
 	}
 	matrix := Matrix{}
 	for _, device := range devices {
-		pair, err := track.catalogPair(device.Name, device.Board, image, newestPerVersion(entries, device.Board, cutoff, track))
+		candidates, err := boardCandidates(lookup, device, cutoff, track)
+		if err != nil {
+			return Matrix{}, err
+		}
+		if len(candidates) == 0 {
+			return Matrix{}, fmt.Errorf("%w: %s", errUnknownModel, device.Name)
+		}
+		pair, err := track.catalogPair(device.Name, device.Board, image, newestPerVersion(candidates, device.Board, cutoff, track))
 		if err != nil {
 			return Matrix{}, err
 		}
@@ -304,17 +375,42 @@ func (track Track) SelectCatalog(reader io.Reader, image, model string, cutoff t
 	return matrix, nil
 }
 
-func validateCatalogSelectors(image, model string) error {
+func boardCandidates(lookup catalogLookup, device modelBoard, cutoff time.Time, track Track) ([]catalogRelease, error) {
+	entries, err := lookup.platform(device.Board)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []catalogRelease
+	for _, entry := range entries {
+		if !track.candidate(entry, cutoff) {
+			continue
+		}
+		if entry.Platform != device.Board {
+			return nil, fmt.Errorf("%w for %s: entry %s has platform %q", errInvalidReleaseMetadata, device.Name, entry.ID, entry.Platform)
+		}
+		candidates = append(candidates, entry)
+	}
+
+	return candidates, nil
+}
+
+func (track Track) candidate(entry catalogRelease, cutoff time.Time) bool {
+	version, _, _ := strings.Cut(strings.TrimPrefix(entry.Version, "v"), "+")
+
+	return !entry.Created.After(cutoff) && track.carries(entry.Channel) && track.accepts(version)
+}
+
+func validateCatalogSelectors(image, model string) (modelBoard, error) {
 	err := ValidateImage(image)
 	if err != nil {
-		return err
+		return modelBoard{}, err
 	}
 	if model == modelAll {
-		return nil
+		return modelBoard{Name: modelAll}, nil
 	}
-	_, err = boardFor(model)
+	board, err := boardFor(model)
 
-	return err
+	return modelBoard{model, board}, err
 }
 
 func decodeCatalog(reader io.Reader) ([]catalogRelease, error) {
@@ -330,10 +426,10 @@ func decodeCatalog(reader io.Reader) ([]catalogRelease, error) {
 func newestPerVersion(entries []catalogRelease, board string, cutoff time.Time, track Track) map[string]catalogRelease {
 	latest := make(map[string]catalogRelease)
 	for _, entry := range entries {
-		version, _, _ := strings.Cut(strings.TrimPrefix(entry.Version, "v"), "+")
-		if entry.Platform != board || entry.Created.After(cutoff) || !track.accepts(version) || !track.carries(entry.Channel) {
+		if entry.Platform != board || !track.candidate(entry, cutoff) {
 			continue
 		}
+		version, _, _ := strings.Cut(strings.TrimPrefix(entry.Version, "v"), "+")
 		previous, exists := latest[version]
 		if !exists || entry.Created.After(previous.Created) {
 			latest[version] = entry

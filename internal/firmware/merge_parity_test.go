@@ -83,7 +83,7 @@ func TestCatalogDiscoversNewPlatformsAndAliases(t *testing.T) {
 		{"UDMPROSE", "udmse", "udmse"},
 		{"NEWBOARD", "all", "newboard"},
 	} {
-		matrix, err := SelectCatalog(strings.NewReader(parityCatalog(t, test.board, cutoff)), testImage, test.requested, cutoff)
+		matrix, err := SelectCatalog(strings.NewReader(parityCatalog(t, test.board, cutoff)), testImage, test.requested, cutoff, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +122,7 @@ func TestPinnedCatalogPreservesMetadataAndCutoff(t *testing.T) {
 	if !found {
 		t.Fatal("pinned track unavailable")
 	}
-	matrix, err := track.SelectCatalog(strings.NewReader(parityCatalog(t, "UDMPRO", cutoff)), testImage, "udmpro", cutoff)
+	matrix, err := track.SelectCatalog(strings.NewReader(parityCatalog(t, "UDMPRO", cutoff)), testImage, "udmpro", cutoff, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,11 +142,11 @@ func TestPinnedCatalogAllowsKnownModelWithoutPins(t *testing.T) {
 	t.Parallel()
 	cutoff := time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)
 	encoded := parityCatalog(t, "UCGMAX", cutoff)
-	matrix, err := PinnedTrack().SelectCatalog(strings.NewReader(encoded), testImage, "ucgmax", cutoff)
+	matrix, err := PinnedTrack().SelectCatalog(strings.NewReader(encoded), testImage, "ucgmax", cutoff, io.Discard)
 	if err != nil || matrix.Include == nil || len(matrix.Include) != 0 {
 		t.Fatalf("known unpinned model should produce an empty matrix: %+v, %v", matrix, err)
 	}
-	if _, err := PinnedTrack().SelectCatalog(strings.NewReader(encoded), testImage, "unknown", cutoff); err == nil {
+	if _, err := PinnedTrack().SelectCatalog(strings.NewReader(encoded), testImage, "unknown", cutoff, io.Discard); err == nil {
 		t.Fatal("unknown model was silently accepted")
 	}
 }
@@ -156,7 +156,7 @@ func TestPinnedCatalogOmitsPinsReachedByReleases(t *testing.T) {
 	cutoff := time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)
 	for _, version := range []string{"6.0.7", "6.0.8"} {
 		encoded := strings.ReplaceAll(parityCatalog(t, "UDMPRO", cutoff), "5.1.33", version)
-		matrix, err := PinnedTrack().SelectCatalog(strings.NewReader(encoded), testImage, "udmpro", cutoff)
+		matrix, err := PinnedTrack().SelectCatalog(strings.NewReader(encoded), testImage, "udmpro", cutoff, io.Discard)
 		if err != nil || len(matrix.Include) != 0 {
 			t.Fatalf("release %s should make pin obsolete: %+v, %v", version, matrix, err)
 		}

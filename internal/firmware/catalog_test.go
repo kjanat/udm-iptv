@@ -2,6 +2,7 @@ package firmware
 
 import (
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestCatalogAndPublishedPairs(t *testing.T) {
 	cutoff := time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)
 	encoded, tags := catalogFixture(t, cutoff)
 	t.Run("catalog", func(t *testing.T) {
-		matrix, err := SelectCatalog(strings.NewReader(encoded), testImage, "all", cutoff)
+		matrix, err := SelectCatalog(strings.NewReader(encoded), testImage, "all", cutoff, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,10 +75,10 @@ func TestCatalogAndPublishedPairs(t *testing.T) {
 		pairs  func() (Matrix, error)
 	}{
 		{"future releases", "future releases accepted", func() (Matrix, error) {
-			return SelectCatalog(strings.NewReader(encoded), testImage, "all", cutoff.Add(-time.Second))
+			return SelectCatalog(strings.NewReader(encoded), testImage, "all", cutoff.Add(-time.Second), io.Discard)
 		}},
 		{"unknown model", "unknown model accepted", func() (Matrix, error) {
-			return SelectCatalog(strings.NewReader(encoded), testImage, "unknown", cutoff)
+			return SelectCatalog(strings.NewReader(encoded), testImage, "unknown", cutoff, io.Discard)
 		}},
 		{"incomplete tags", "incomplete matrix accepted", func() (Matrix, error) {
 			return Published("udm-5.1.9", testImage)

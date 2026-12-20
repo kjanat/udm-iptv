@@ -22,11 +22,10 @@ type pinnedBuild struct {
 	SHA256   string `json:"sha256"`
 }
 
-func selectPinnedCatalog(entries []catalogRelease, image, model string, cutoff time.Time) (Matrix, error) {
-	if model != modelAll {
-		if _, err := catalogModels(entries, model, cutoff, ReleaseTrack()); err != nil {
-			return Matrix{}, err
-		}
+func selectPinnedCatalog(lookup catalogLookup, image string, requested modelBoard, cutoff time.Time) (Matrix, error) {
+	selected, err := requestedPinnedCandidates(lookup, requested, cutoff)
+	if err != nil {
+		return Matrix{}, err
 	}
 	pins, err := pinnedBuilds()
 	if err != nil {
@@ -34,35 +33,62 @@ func selectPinnedCatalog(entries []catalogRelease, image, model string, cutoff t
 	}
 	matrix := Matrix{Include: []Pair{}}
 	for _, pin := range pins {
-		name := modelForBoard(pin.Platform)
-		if model != modelAll {
-			if !sameModel(model, name) {
+		name, candidates := modelForBoard(pin.Platform), selected
+		if requested.Name != modelAll {
+			if !sameModel(requested.Name, name) {
 				continue
 			}
-			name = model
+			name = requested.Name
+		} else if candidates, err = boardCandidates(lookup, modelBoard{name, pin.Platform}, cutoff, ReleaseTrack()); err != nil {
+			return Matrix{}, err
 		}
-		latest := newestPerVersion(entries, pin.Platform, cutoff, ReleaseTrack())
-		from, found := newestRelease(latest)
-		if !found {
-			return Matrix{}, fmt.Errorf("%w for pinned %s", errCatalogPairRequired, name)
+		pair, upgrade, err := pinnedPair(pin, name, image, newestPerVersion(candidates, pin.Platform, cutoff, ReleaseTrack()))
+		if err != nil {
+			return Matrix{}, err
 		}
-		// An archived pin stops being an upgrade once releases catch up.
-		if compare(from.Version, pin.Version) >= 0 {
-			continue
+		if upgrade {
+			matrix.Include = append(matrix.Include, pair)
 		}
-		pair := Pair{Model: name, Firmwares: []Release{
-			from,
-			{Board: pin.Platform, Version: pin.Version, URL: pin.URL, SHA256: pin.SHA256},
-		}}
-		track := PinnedTrack()
-		if err := track.ValidatePair(name, pair.Firmwares); err != nil {
-			return Matrix{}, fmt.Errorf("validate pinned pair: %w", err)
-		}
-		pair.From = image + ":" + track.versionTag(name, from.Version)
-		pair.To = image + ":" + track.versionTag(name, pin.Version)
-		matrix.Include = append(matrix.Include, pair)
 	}
 	return matrix, nil
+}
+
+func requestedPinnedCandidates(lookup catalogLookup, requested modelBoard, cutoff time.Time) ([]catalogRelease, error) {
+	if requested.Name == modelAll {
+		return nil, nil
+	}
+	candidates, err := boardCandidates(lookup, requested, cutoff, ReleaseTrack())
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("%w: %s", errUnknownModel, requested.Name)
+	}
+
+	return candidates, nil
+}
+
+func pinnedPair(pin pinnedBuild, name, image string, latest map[string]catalogRelease) (Pair, bool, error) {
+	from, found := newestRelease(latest)
+	if !found {
+		return Pair{}, false, fmt.Errorf("%w for pinned %s", errCatalogPairRequired, name)
+	}
+	// An archived pin stops being an upgrade once releases catch up.
+	if compare(from.Version, pin.Version) >= 0 {
+		return Pair{}, false, nil
+	}
+	pair := Pair{Model: name, Firmwares: []Release{
+		from,
+		{Board: pin.Platform, Version: pin.Version, URL: pin.URL, SHA256: pin.SHA256},
+	}}
+	track := PinnedTrack()
+	if err := track.ValidatePair(name, pair.Firmwares); err != nil {
+		return Pair{}, false, fmt.Errorf("validate pinned pair: %w", err)
+	}
+	pair.From = image + ":" + track.versionTag(name, from.Version)
+	pair.To = image + ":" + track.versionTag(name, pin.Version)
+
+	return pair, true, nil
 }
 
 func newestRelease(entries map[string]catalogRelease) (Release, bool) {

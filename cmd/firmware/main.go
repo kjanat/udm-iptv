@@ -54,7 +54,7 @@ func command() *cobra.Command {
 	catalog := &cobra.Command{Use: "catalog", Short: "Discover firmware pairs on the selected track.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, cancel := context.WithTimeout(cmd.Context(), catalogRequestTimeout)
 		defer cancel()
-		matrix, err := firmware.Discover(ctx, client, firmware.CatalogURL, image, model, time.Now(), pipeline.Track)
+		matrix, err := firmware.Discover(ctx, client, firmware.CatalogURL, image, model, time.Now(), pipeline.Track, cmd.ErrOrStderr())
 		if err != nil {
 			return fmt.Errorf("discover firmware pairs: %w", err)
 		}
