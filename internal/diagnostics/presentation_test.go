@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kjanat/udm-iptv/internal/mroute"
 	"github.com/kjanat/udm-iptv/internal/network"
+	"github.com/kjanat/udm-iptv/internal/proxyinventory"
 	"github.com/kjanat/udm-iptv/internal/service"
 )
 
@@ -133,6 +135,51 @@ func TestSnapshotPresentationDoesNotColorStaleObservationsAsHealthy(t *testing.T
 	for _, fragment := range fragments {
 		if fragment.role == ReportGood && (strings.Contains(fragment.text, "active/running") || fragment.text == "up") {
 			t.Errorf("failed collection presented stale evidence as healthy: %+v", fragment)
+		}
+	}
+}
+
+func TestSnapshotPresentationOfAnIdleRouterWithoutReceiversAssignsNoWarningOrFailure(t *testing.T) {
+	t.Parallel()
+	lan := []string{"br0"}
+	generated := "upstream iptv\ndownstream br0\n"
+	registered := service.ProxyInterfaces{
+		Expected: []string{"iptv", "br0"},
+		IPv4:     mroute.Interfaces{Names: []string{"iptv", "br0"}, Raw: "Interface\n0 iptv 0 0\n1 br0 0 0\n"},
+	}
+	noMulticastTraffic := MulticastInfo{}
+	noReceivers := []Membership{}
+	noLANGroups := 0
+	managedNATRuleWithoutTraffic := []network.NATRule{{Destination: "213.75.0.0/16", Managed: true}}
+	natEvidenceWithoutTraffic := []NATEvidence{{Destination: "213.75.0.0/16", Routes: []string{"213.75.0.0/16 via 10.207.96.1"}}}
+	value := Snapshot{
+		Version:         "5.0.0",
+		Proxies:         proxyinventory.Inventory{{Name: "improxy", Available: true, Source: "PATH", Path: "/usr/sbin/improxy"}},
+		ProxyConfig:     &generated,
+		ProxyInterfaces: &registered,
+		Config:          configSummary{DHCP: true, Proxy: "improxy", IGMPVersion: 3, LANInterfaces: lan, NATDestinations: []string{"213.75.0.0/16"}},
+		Service:         serviceStatus{ActiveState: "active", SubState: "running", SystemState: "running"},
+		Network: networkStatus{
+			Target: "iptv", LinkState: "up", AddressCount: 1, Addresses: []string{"10.207.101.2/20"},
+			Routes: []string{"213.75.0.0/16 via 10.207.96.1"}, VLAN: &vlanCheck{Status: "match", Name: "iptv", Parent: "eth8", ID: 4},
+		},
+		Multicast:   &noMulticastTraffic,
+		Memberships: &noReceivers,
+		NAT:         &managedNATRuleWithoutTraffic,
+		NATEvidence: &natEvidenceWithoutTraffic,
+		Lease:       &service.LeaseState{Applied: true, Lease: network.Lease{Action: "bound", Interface: "iptv"}},
+		Downstream:  []downstreamStatus{{Interface: "br0", Link: "up", Snooping: "enabled", Querier: "disabled"}},
+		Playback:    formatReceivers(&noMulticastTraffic, receiverSummary(&noReceivers, lan), &noLANGroups),
+	}
+	text, fragments := reportFragments(value)
+	for _, want := range []string{"Multicast routes: 0 forwarding (0 packets, 0 B), 0 unresolved", "Forwarding: 0 multicast routes (0 packets); receivers: br0: none"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("idle report lacks %q:\n%s", want, text)
+		}
+	}
+	for _, fragment := range fragments {
+		if fragment.role == ReportWarning || fragment.role == ReportBad {
+			t.Errorf("idle router without receivers assigned a verdict: %+v", fragment)
 		}
 	}
 }
