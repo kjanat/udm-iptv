@@ -147,7 +147,7 @@ func TestLegacyNetworkMigrationAdoptsVLANWrittenWithSurroundingWhitespace(t *tes
 	vlan := legacyTestVLAN()
 	handover, err := inspectLegacyNetwork(plan, legacyTestLinks(t, vlan))
 	if err != nil || handover.link != vlan || !handover.adopt {
-		t.Fatalf("inspection = %+v, %v; want adoption", handover, err)
+		t.Fatalf("inspection = %+v, %v, want adoption", handover, err)
 	}
 }
 
@@ -155,7 +155,7 @@ func TestLegacyNetworkMigrationRefusesVLANThatIsNotANumber(t *testing.T) {
 	t.Parallel()
 	plan := legacyNetworkPlan(t, strings.Replace(legacyNetworkConfig, "IPTV_WAN_VLAN=4\n", "IPTV_WAN_VLAN=four\n", 1))
 	if _, err := inspectLegacyNetwork(plan, legacyTestLinks(t, legacyTestVLAN())); err == nil || !strings.Contains(err.Error(), `IPTV_WAN_VLAN="four"`) {
-		t.Fatalf("inspection error = %v, want IPTV_WAN_VLAN=\"four\" named", err)
+		t.Fatalf("inspection error = %v, want IPTV_WAN_VLAN=\"four\" in it", err)
 	}
 }
 

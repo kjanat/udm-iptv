@@ -488,7 +488,7 @@ func TestImportV4ShellConfigurationRejectsVLANThatIsNotAWholeNumber(t *testing.T
 			continue
 		}
 		if want := `IPTV_WAN_VLAN="` + raw + `"`; !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not name %s", err, want)
+			t.Errorf("error %q lacks %s", err, want)
 		}
 	}
 }
@@ -533,7 +533,7 @@ func TestParseV4ShellAssignmentsFollowsPOSIXQuoting(t *testing.T) {
 			t.Parallel()
 			values, err := parseLegacyAssignments(" \tIPTV_VALUE=" + test.line)
 			if err != nil || values["IPTV_VALUE"] != test.want {
-				t.Fatalf("%q: got %q, %v; want %q", test.line, values["IPTV_VALUE"], err, test.want)
+				t.Fatalf("%q: got %q, %v, want %q", test.line, values["IPTV_VALUE"], err, test.want)
 			}
 		})
 	}
@@ -562,7 +562,7 @@ IPTV_KEPT=last
 	}
 	for _, text := range []string{"export", "export IPTV_NAME_AT_END_OF_FILE"} {
 		if values, err := parseLegacyAssignments(text); err != nil || len(values) != 0 {
-			t.Errorf("%q: assignments = %q, %v; want none", text, values, err)
+			t.Errorf("%q: assignments = %q, %v, want none", text, values, err)
 		}
 	}
 }
