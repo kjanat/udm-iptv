@@ -208,6 +208,40 @@ func TestStaticRunStopsWhileTheUplinkIsDown(t *testing.T) {
 	assertRoute(t, uplink, reconcilerConfiguredRoute, false)
 }
 
+func TestStaticRunRestoresTheStaticAddressDeletedWhileTheUplinkIsDownAndTheRoutesAtTheNextUp(t *testing.T) {
+	enterPrivateRuntime(t)
+	uplink := addUpLink(t, "wan-test")
+	configPath, stateDir := staticDaemonFixture(t, reconcilerStaticAddress)
+
+	process := startDaemon(t, configPath, stateDir)
+	waitProxyStarted(t, process)
+	setLinkDownAndAssertTheConfiguredRouteIsGone(t, uplink)
+	if err := netlink.AddrDel(uplink, mustAddress(t, reconcilerStaticAddress)); err != nil {
+		t.Fatal(err)
+	}
+	waitAddresses(t, uplink, []string{reconcilerStaticAddress})
+	assertRoute(t, uplink, reconcilerConfiguredRoute, false)
+	if err := netlink.LinkSetUp(uplink); err != nil {
+		t.Fatal(err)
+	}
+	waitForTheConfiguredRoute(t, uplink)
+	assertAddress(t, uplink, reconcilerStaticAddress, true)
+	assertTheRunIsAlive(t, process)
+
+	stopStaticDaemon(t, process)
+	assertAddress(t, uplink, reconcilerStaticAddress, false)
+	assertRoute(t, uplink, reconcilerConfiguredRoute, false)
+}
+
+func assertTheRunIsAlive(t *testing.T, process *daemonProcess) {
+	t.Helper()
+	select {
+	case <-process.done:
+		t.Fatalf("daemon ended: %s (%v)\n%s", process.result, process.waitErr, process.stderr)
+	default:
+	}
+}
+
 // A preview build before static-network.json left its static address on the
 // untagged uplink after a stop. The first start of this build takes the
 // address over, and later starts leave an address already on the uplink to
@@ -399,15 +433,19 @@ func TestStaticReconcilerAdoptsUnmarkedRoutesBeforeTheFirstStartWritesItsMarker(
 }
 
 func TestStaticReconcilerRefusesUnmarkedRoutesAfterTheFirstStartWroteItsMarker(t *testing.T) {
-	enterPrivateRuntime(t)
-	prepareUplinkWithAnUnmarkedRoute(t, triggerForeignAddressAdded)
-	stateDir := t.TempDir()
-	if err := atomicfile.Write(filepath.Join(stateDir, network.StaticRoutesOwnedFile), []byte{}, filemode.PrivateFile); err != nil {
-		t.Fatal(err)
-	}
-	result := runStaticReconcilerHelper(t, stateDir, triggerForeignAddressAdded)
-	if !strings.Contains(result, "configured route collides with a route this program did not install") {
-		t.Fatalf("reconciler after the first start's marker: %s", result)
+	for _, trigger := range []string{triggerForeignAddressAdded, triggerStaticAddressDeleted} {
+		t.Run(trigger, func(t *testing.T) {
+			enterPrivateRuntime(t)
+			prepareUplinkWithAnUnmarkedRoute(t, trigger)
+			stateDir := t.TempDir()
+			if err := atomicfile.Write(filepath.Join(stateDir, network.StaticRoutesOwnedFile), []byte{}, filemode.PrivateFile); err != nil {
+				t.Fatal(err)
+			}
+			result := runStaticReconcilerHelper(t, stateDir, trigger)
+			if !strings.Contains(result, "configured route collides with a route this program did not install") {
+				t.Fatalf("reconciler after the first start's marker: %s", result)
+			}
+		})
 	}
 }
 

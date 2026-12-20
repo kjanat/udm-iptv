@@ -801,7 +801,7 @@ func staticReapplication(value config.Config, addressing config.Addressing, link
 	switch {
 	case staticAddressDeleted(addressing.Static(), index, update):
 		return func(ownership *network.StaticOwnership) error {
-			return network.ApplyStatic(value, addressing, link, adopt, ownership)
+			return restoreTheStaticAddressAndTheConfiguredRoutesUnlessTheLinkIsDown(value, addressing, link, adopt, ownership)
 		}
 	case addressAdded(index, update) && len(value.WAN.StaticRoutes) > 0:
 		return func(ownership *network.StaticOwnership) error {
@@ -830,6 +830,15 @@ func staticRouteReapplicationAfterTheLinkComesUp(value config.Config, link netli
 func reinstallTheConfiguredRoutesUnlessTheLinkIsDown(value config.Config, link netlink.Link, adopt bool, ownership *network.StaticOwnership, event string) error {
 	if err := network.ApplyStaticRoutes(value, link, adopt, ownership); err != nil && !errors.Is(err, unix.ENETDOWN) {
 		return fmt.Errorf("reinstall the configured routes after %s: %w", event, err)
+	}
+
+	return nil
+}
+
+// Linux accepts an IPv4 address on a down link and refuses its routes with ENETDOWN until the next up.
+func restoreTheStaticAddressAndTheConfiguredRoutesUnlessTheLinkIsDown(value config.Config, addressing config.Addressing, link netlink.Link, adopt bool, ownership *network.StaticOwnership) error {
+	if err := network.ApplyStatic(value, addressing, link, adopt, ownership); err != nil && !errors.Is(err, unix.ENETDOWN) {
+		return fmt.Errorf("restore the deleted static address %s on %s: %w", addressing.Static(), link.Attrs().Name, err)
 	}
 
 	return nil
