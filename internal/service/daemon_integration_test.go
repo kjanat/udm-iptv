@@ -610,7 +610,7 @@ func TestStaticReconcilerOfAReleasedRecordStopsItsNetlinkReadersAfterALinkFlap(t
 	deadline := time.Now().Add(daemonWait)
 	for countNetlinkAddressReaderGoroutines() != addressReaders || countNetlinkReaderGoroutines("linkSubscribeAt") != linkReaders {
 		if time.Now().After(deadline) {
-			t.Fatalf("netlink readers outlived the reconciler of a released record: %d address, %d link, want %d and %d",
+			t.Fatalf("netlink readers outlived the reconciler of a released static network: %d address, %d link, want %d and %d",
 				countNetlinkAddressReaderGoroutines(), countNetlinkReaderGoroutines("linkSubscribeAt"), addressReaders, linkReaders)
 		}
 		time.Sleep(20 * time.Millisecond)

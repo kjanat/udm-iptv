@@ -163,7 +163,7 @@ func TestStaticReconcilerStopsTheLinkReaderBlockedOnAFullBufferAfterTheRecordIsR
 		select {
 		case <-reader:
 		case <-time.After(time.Second):
-			t.Fatalf("the netlink %s reader outlived the reconciler of a released record", name)
+			t.Fatalf("the netlink %s reader outlived the reconciler of a released static network", name)
 		}
 	}
 }
