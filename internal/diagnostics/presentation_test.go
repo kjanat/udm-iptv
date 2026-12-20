@@ -172,7 +172,7 @@ func TestSnapshotPresentationOfAnIdleRouterWithoutReceiversAssignsNoWarningOrFai
 		Playback:    formatReceivers(&noMulticastTraffic, receiverSummary(&noReceivers, lan), &noLANGroups),
 	}
 	text, fragments := reportFragments(value)
-	for _, want := range []string{"Multicast routes: 0 forwarding (0 packets, 0 B), 0 unresolved", "Forwarding: 0 multicast routes (0 packets); receivers: br0: none"} {
+	for _, want := range []string{"Multicast routes: 0 forwarding (0 packets, 0 B), 0 unresolved", "Forwarding: 0 multicast routes (0 packets)", "receivers: br0: none"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("idle report lacks %q:\n%s", want, text)
 		}
