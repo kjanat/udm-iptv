@@ -68,7 +68,8 @@ func TestPackagePreinstallQuiescesLegacyBeforeHandover(t *testing.T) {
 func assertPackageMigrationHandoverSyncs(t *testing.T, directory string, want packageMigrationHandoverSyncs) {
 	t.Helper()
 	state := filepath.Join(directory, "state")
-	handover := filepath.Join(state, "legacy-network.pending")
+	handover := filepath.Join(state, legacyNetworkPending)
+	temporaryHandoverNamePrefix := strings.TrimSuffix(legacyNetworkPending, "pending")
 	synced := readPackageScriptSyncedPaths(t, directory)
 	switch want {
 	case packageMigrationSyncsNoHandoverPath:
@@ -77,12 +78,12 @@ func assertPackageMigrationHandoverSyncs(t *testing.T, directory string, want pa
 		if len(synced) != 1 {
 			t.Fatalf("preinstall synced %+v, want only the temporary handover file", synced)
 		}
-		assertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], "legacy-network.", handover)
+		assertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], temporaryHandoverNamePrefix, handover)
 	case packageMigrationSyncsTheHandoverFileAndThenBothStateDirectories:
 		if len(synced) != 3 {
 			t.Fatalf("preinstall synced %+v, want the handover file, the state directory and its parent", synced)
 		}
-		assertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], "legacy-network.", handover)
+		assertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], temporaryHandoverNamePrefix, handover)
 		assertPackageScriptSyncedTheDirectoryAfterTheRename(t, synced[1], synced[0], handover)
 		assertPackageScriptSyncedTheDirectoryHoldingTheEntry(t, synced[2], directory, filepath.Base(state))
 	default:
