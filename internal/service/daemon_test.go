@@ -59,6 +59,30 @@ func TestStaticAddressDeletionRecognition(t *testing.T) {
 	}
 }
 
+func TestStaticNetworkRestorationReportsAClosedAddressSubscriptionOnlyWhileRunning(t *testing.T) {
+	t.Parallel()
+	failures := make(chan error, 1)
+	closedUpdates := make(chan netlink.AddrUpdate)
+	close(closedUpdates)
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	(&Daemon{StateDir: t.TempDir()}).restoreStaticNetwork(ended, config.Config{}, config.Addressing{}, claimedNetwork{}, closedUpdates, failures)
+	select {
+	case err := <-failures:
+		t.Fatalf("failure after the context ended: %v", err)
+	default:
+	}
+	(&Daemon{StateDir: t.TempDir()}).restoreStaticNetwork(t.Context(), config.Config{}, config.Addressing{}, claimedNetwork{}, closedUpdates, failures)
+	select {
+	case err := <-failures:
+		if !errors.Is(err, errAddressSubscriptionClosed) {
+			t.Fatalf("failure = %v; want %v", err, errAddressSubscriptionClosed)
+		}
+	default:
+		t.Fatal("a closed address subscription reported no failure")
+	}
+}
+
 func TestParseUintHandlesSystemdRestartCounter(t *testing.T) {
 	t.Parallel()
 	if got := ParseCounter(uint32(7)); got != 7 {

@@ -584,16 +584,30 @@ func (application *Daemon) firstStart(name string) (bool, func() error) {
 }
 
 func (application *Daemon) startStaticReconciler(ctx context.Context, value config.Config, addressing config.Addressing, claimed claimedNetwork) (<-chan error, error) {
-	failures := make(chan error, 1)
-	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
-	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
-	err := netlink.AddrSubscribeWithOptions(updates, ctx.Done(), options)
+	updates, failures, err := subscribeToNetlinkAddressChanges(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("subscribe to address changes: %w", err)
+		return nil, err
 	}
 	go application.restoreStaticNetwork(ctx, value, addressing, claimed, updates, failures)
 
 	return failures, nil
+}
+
+func subscribeToNetlinkAddressChanges(ctx context.Context) (<-chan netlink.AddrUpdate, chan error, error) {
+	failures := make(chan error, 1)
+	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
+	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
+	if err := netlink.AddrSubscribeWithOptions(updates, ctx.Done(), options); err != nil {
+		return nil, nil, fmt.Errorf("subscribe to address changes: %w", err)
+	}
+
+	return updates, failures, nil
+}
+
+func reportAddressSubscriptionClosedUnlessContextEnded(ctx context.Context, failures chan<- error) {
+	if ctx.Err() == nil {
+		reportFailure(failures, errAddressSubscriptionClosed)
+	}
 }
 
 // reportFailure keeps the first failure without blocking the netlink reader.
@@ -616,9 +630,7 @@ func (application *Daemon) restoreStaticNetwork(ctx context.Context, value confi
 			return
 		case update, ok := <-updates:
 			if !ok {
-				if ctx.Err() == nil {
-					reportFailure(failures, errAddressSubscriptionClosed)
-				}
+				reportAddressSubscriptionClosedUnlessContextEnded(ctx, failures)
 
 				return
 			}

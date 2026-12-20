@@ -26,11 +26,9 @@ var errIPTVAddressLost = errors.New("the IPTV interface lost its IPv4 address an
 // dhcpRecoveryTimeout, link carries none of the hook's addresses in
 // lease.json, or lease.json says the hook failed to apply the last lease.
 func watchLeaseAddress(ctx context.Context, link netlink.Link) (<-chan error, error) {
-	failures := make(chan error, 1)
-	updates := make(chan netlink.AddrUpdate, addressUpdateBuffer)
-	options := netlink.AddrSubscribeOptions{ErrorCallback: func(err error) { reportFailure(failures, err) }}
-	if err := netlink.AddrSubscribeWithOptions(updates, ctx.Done(), options); err != nil {
-		return nil, fmt.Errorf("subscribe to address changes: %w", err)
+	updates, failures, err := subscribeToNetlinkAddressChanges(ctx)
+	if err != nil {
+		return nil, err
 	}
 	remaining := func() (int, error) {
 		return leaseAddressesOn(leaseStatePath, func() ([]netlink.Addr, error) {
@@ -114,9 +112,7 @@ func (watch *leaseAddressWatch) run(ctx context.Context, updates <-chan netlink.
 			return
 		case update, ok := <-updates:
 			if !ok {
-				if ctx.Err() == nil {
-					reportFailure(failures, errAddressSubscriptionClosed)
-				}
+				reportAddressSubscriptionClosedUnlessContextEnded(ctx, failures)
 
 				return
 			}
