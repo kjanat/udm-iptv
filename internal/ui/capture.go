@@ -32,18 +32,19 @@ const (
 )
 
 type captureModel struct {
-	capturePath string
-	completion  time.Time
-	pid         int
-	viewport    viewport.Model
-	spinner     spinner.Model
-	input       textinput.Model
-	entering    bool
-	structured  bool
-	status      []string
-	notice      string
-	done        bool
-	failed      bool
+	capturePath          string
+	completion           time.Time
+	pid                  int
+	viewport             viewport.Model
+	spinner              spinner.Model
+	input                textinput.Model
+	entering             bool
+	structured           bool
+	status               []string
+	notice               string
+	done                 bool
+	failed               bool
+	finalSnapshotPartial bool
 }
 
 // NewCaptureModel builds a Bubble Tea model that follows a diagnostics capture in progress.
@@ -165,10 +166,12 @@ func (model captureModel) refreshed() captureModel {
 		model.status = append(model.status, capturePrivacy(events)...)
 		model.done = hasEvent(events, diagnostics.EventCompleted)
 		model.failed = hasEvent(events, diagnostics.EventFailed, diagnostics.EventTimeout)
+		model.finalSnapshotPartial = hasEvent(events, diagnostics.EventPartialFinal)
 	} else {
 		model.viewport.SetContent(content)
 		model.done = captureCompleted(content)
 		model.failed = captureStopped(content)
+		model.finalSnapshotPartial = strings.Contains(content, diagnostics.PartialFinalSnapshotHeading)
 	}
 	if followBottom {
 		model.viewport.GotoBottom()
@@ -236,9 +239,12 @@ func (model captureModel) header() string {
 		remaining = 0
 	}
 	state := model.spinner.View() + " capturing"
-	if model.done {
+	switch {
+	case model.done && model.finalSnapshotPartial:
+		state = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Render("✓ capture complete, final snapshot partial")
+	case model.done:
 		state = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Render("✓ capture complete")
-	} else if model.failed {
+	case model.failed:
 		state = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Render("✗ capture failed")
 	}
 	identity := ""

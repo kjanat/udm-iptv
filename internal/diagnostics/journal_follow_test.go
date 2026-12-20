@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,70 @@ func TestLiveJournalFiltersUnrelatedUniFiRecords(t *testing.T) {
 	}
 	if len(events) != 1 || (<-events).Log != "joined multicast group" {
 		t.Fatal("irrelevant UniFi records consumed journal budget")
+	}
+}
+
+var errJournalDrainWriteFixture = errors.New("capture output full")
+
+func queuedJournalEvents(count int, closed bool) chan Event {
+	events := make(chan Event, count)
+	for index := range count {
+		events <- Event{Type: EventLog, Log: "queued " + strconv.Itoa(index)}
+	}
+	if closed {
+		close(events)
+	}
+
+	return events
+}
+
+func TestJournalDrainAfterCancellationWritesEveryQueuedRecordFirst(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	const queued = 8
+	for _, closed := range []bool{true, false} {
+		for range 200 {
+			var output []Event
+			if err := drainJournal(ctx, queuedJournalEvents(queued, closed), func(event Event) error { output = append(output, event); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			want := queued
+			if !closed {
+				want++
+			}
+			if len(output) != want {
+				t.Fatalf("closed=%t: drained %d events, want %d: %+v", closed, len(output), want, output)
+			}
+			for index := range queued {
+				assertEqual(t, "queued record", output[index].Log, "queued "+strconv.Itoa(index))
+			}
+			if !closed {
+				assertDiagnosticDetails(t, output[queued].Message, "Journal drain cancelled before the stream closed")
+			}
+		}
+	}
+}
+
+func TestJournalDrainReturnsWriteFailures(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, drain := range map[string]func(<-chan Event, func(Event) error) error{
+		"while waiting": func(events <-chan Event, write func(Event) error) error {
+			return drainJournal(t.Context(), events, write)
+		},
+		"after cancellation": func(events <-chan Event, write func(Event) error) error {
+			return drainQueuedJournalEventsAfterCancellation(cancelled, events, write)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := drain(queuedJournalEvents(1, false), func(Event) error { return errJournalDrainWriteFixture })
+			if !errors.Is(err, errJournalDrainWriteFixture) {
+				t.Fatalf("write failure lost: %v", err)
+			}
+		})
 	}
 }
 

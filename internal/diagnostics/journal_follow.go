@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	journalQueueSize   = 128
-	journalRecordLimit = 64 << 10
+	journalQueueSize                 = 128
+	journalRecordLimit               = 64 << 10
+	liveJournalProcessWaitDelay      = time.Second
+	liveJournalDrainTimeoutAfterStop = 2 * liveJournalProcessWaitDelay
 )
 
 var (
@@ -38,7 +40,7 @@ func followJournal(parent context.Context) (<-chan Event, context.CancelFunc) {
 		command := exec.CommandContext(ctx, "journalctl", "--follow", "--since", "now", "--no-pager", "-o", "json", "-u", serviceUnit, "-u", restoreUnit, "-u", udapiUnit)
 		stderr := &boundedJournal{limit: journalRecordLimit}
 		command.Stderr = stderr
-		command.WaitDelay = time.Second
+		command.WaitDelay = liveJournalProcessWaitDelay
 		pipe, err := command.StdoutPipe()
 		if err == nil {
 			err = command.Start()
@@ -155,21 +157,9 @@ func journalEvent(line []byte) (Event, bool) {
 
 func drainJournal(ctx context.Context, events <-chan Event, write func(Event) error) error {
 	for {
-		// Retain records already in the queue even when the capture has expired.
-		select {
-		case event, open := <-events:
-			if !open {
-				return nil
-			}
-			if err := write(event); err != nil {
-				return err
-			}
-			continue
-		default:
-		}
 		select {
 		case <-ctx.Done():
-			return write(journalError("Journal drain cancelled before the stream closed", ctx.Err()))
+			return drainQueuedJournalEventsAfterCancellation(ctx, events, write)
 		case event, open := <-events:
 			if !open {
 				return nil
@@ -177,6 +167,22 @@ func drainJournal(ctx context.Context, events <-chan Event, write func(Event) er
 			if err := write(event); err != nil {
 				return err
 			}
+		}
+	}
+}
+
+func drainQueuedJournalEventsAfterCancellation(ctx context.Context, events <-chan Event, write func(Event) error) error {
+	for {
+		select {
+		case event, open := <-events:
+			if !open {
+				return nil
+			}
+			if err := write(event); err != nil {
+				return err
+			}
+		default:
+			return write(journalError("Journal drain cancelled before the stream closed", ctx.Err()))
 		}
 	}
 }

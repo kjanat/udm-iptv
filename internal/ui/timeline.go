@@ -47,17 +47,10 @@ func timeline(events []diagnostics.Event) []string {
 		stamp := event.Time.UTC().Format(stampLayout)
 		switch event.Type {
 		case diagnostics.EventInitial, diagnostics.EventSample, diagnostics.EventFinal:
-			if event.Snapshot == nil {
-				continue
-			}
-			if previous == nil {
-				lines = append(lines, stamp+" "+summarize(event.Snapshot))
-			} else {
-				for _, change := range changes(previous.Snapshot, event.Snapshot, event.Time.Sub(previous.Time)) {
-					lines = append(lines, stamp+" "+change)
-				}
-			}
-			previous = event
+			lines, previous = appendSnapshotChanges(lines, previous, event, stamp)
+		case diagnostics.EventPartialFinal:
+			lines = append(lines, stamp+" "+event.Type+": "+event.Message)
+			lines, previous = appendSnapshotChanges(lines, previous, event, stamp)
 		case diagnostics.EventMarker:
 			lines = append(lines, stamp+" >>> "+event.Message)
 		case diagnostics.EventLog:
@@ -68,6 +61,20 @@ func timeline(events []diagnostics.Event) []string {
 	}
 
 	return lines
+}
+
+func appendSnapshotChanges(lines []string, previous, event *diagnostics.Event, stamp string) ([]string, *diagnostics.Event) {
+	if event.Snapshot == nil {
+		return lines, previous
+	}
+	if previous == nil {
+		return append(lines, stamp+" "+summarize(event.Snapshot)), event
+	}
+	for _, change := range changes(previous.Snapshot, event.Snapshot, event.Time.Sub(previous.Time)) {
+		lines = append(lines, stamp+" "+change)
+	}
+
+	return lines, event
 }
 
 func logSource(source string) string {

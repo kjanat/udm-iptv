@@ -59,11 +59,25 @@ func renderEvent(event Event) string {
 		return "\n>>> " + event.Time.Format(time.RFC3339Nano) + " " + event.Message + "\n\n"
 	case EventFinal:
 		return "\n=== Final snapshot ===\n" + RenderSnapshot(*event.Snapshot) + "\n"
+	case EventPartialFinal:
+		return renderPartialFinal(event)
 	case EventLog:
 		return renderJournalEntry(event.Time, event.Source, event.Log) + "\n"
 	}
 
 	return renderMessage(event)
+}
+
+// PartialFinalSnapshotHeading opens a partial final snapshot in a text capture.
+const PartialFinalSnapshotHeading = "=== Partial final snapshot ==="
+
+func renderPartialFinal(event Event) string {
+	output := "\n" + PartialFinalSnapshotHeading + "\n" + event.Message + "\n"
+	if event.Snapshot != nil {
+		output += RenderSnapshot(*event.Snapshot) + "\n"
+	}
+
+	return output
 }
 
 func renderMessage(event Event) string {

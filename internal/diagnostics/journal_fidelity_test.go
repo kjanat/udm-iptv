@@ -156,10 +156,11 @@ func TestFinalSnapshotErrorAppearsInCapture(t *testing.T) {
 	t.Parallel()
 	collector := &Collector{ConfigPath: filepath.Join(t.TempDir(), "missing.json")}
 	var output strings.Builder
-	if err := collector.finalizeCapture(t.Context(), func(event Event) error { output.WriteString(RenderEvent(event)); return nil }); err != nil {
+	budget := finalSnapshotTimeBudget{collection: finalSnapshotCollectionTimeout, resultWaitAfterCollection: finalSnapshotResultWaitAfterCollectionTimeout}
+	if err := collector.finalizeCapture(t.Context(), budget, func(event Event) error { output.WriteString(RenderEvent(event)); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	assertDiagnosticDetails(t, output.String(), "Final snapshot unavailable", "missing.json", "no such file")
+	assertDiagnosticDetails(t, output.String(), "Final snapshot unavailable", "missing.json", "no such file", "Capture completed: Capture finished.")
 }
 
 func TestTextSampleKeepsSnapshotAndAttachedDetails(t *testing.T) {

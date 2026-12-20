@@ -15,33 +15,34 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kjanat/udm-iptv/internal/device"
 	"github.com/kjanat/udm-iptv/internal/filemode"
+	"github.com/kjanat/udm-iptv/internal/proxyinventory"
 )
 
 const (
 	normalSampleInterval  = 15 * time.Second
 	summarySampleInterval = 2 * time.Minute
 	debugSampleInterval   = 5 * time.Second
-	finalizeReserve       = 2 * time.Second
-	// finalizeReserveDivisor caps the reserve at half a short capture, so a
-	// 1s capture still gets a final snapshot instead of the full reserve.
-	finalizeReserveDivisor = 2
 	// journalLineLimit bounds how many live journal records a capture retains.
-	journalLineLimit = 10_000
+	journalLineLimit                              = 10_000
+	finalSnapshotCollectionTimeout                = device.MaximumInspectDuration + proxyinventory.MaximumInspectDuration + mdbTimeout
+	finalSnapshotResultWaitAfterCollectionTimeout = time.Second
 )
 
 // Event types written to a capture, in the order they can appear.
 const (
-	EventStarted   = "started"
-	EventInitial   = "initial"
-	EventSample    = "sample"
-	EventMarker    = "marker"
-	EventLog       = "log"
-	EventError     = "error"
-	EventFailed    = "failed"
-	EventFinal     = "final"
-	EventCompleted = "completed"
-	EventTimeout   = "timeout"
+	EventStarted      = "started"
+	EventInitial      = "initial"
+	EventSample       = "sample"
+	EventMarker       = "marker"
+	EventLog          = "log"
+	EventError        = "error"
+	EventFailed       = "failed"
+	EventFinal        = "final"
+	EventPartialFinal = "partial-final"
+	EventCompleted    = "completed"
+	EventTimeout      = "timeout"
 )
 
 // Options defines the configuration options for a diagnostic capture.
@@ -94,7 +95,7 @@ func (application *Collector) Capture(ctx context.Context, options Options) (res
 		return err
 	}
 	markers := &markerReader{path: MarkerPath(options)}
-	logs, stopLogs := followJournal(ctx)
+	logs, stopLogs := followJournal(signalContext)
 	evidence := captureEvidence{markers: markers, logs: logs, stopLogs: stopLogs}
 	defer func() { resultErr = errors.Join(resultErr, evidence.finish(ctx, write)) }()
 	initial, err := application.snapshotWithin(ctx)
@@ -109,7 +110,7 @@ func (application *Collector) Capture(ctx context.Context, options Options) (res
 	if err := write(Event{Time: initial.Timestamp, Type: EventInitial, Snapshot: &initial}); err != nil {
 		return err
 	}
-	if err := application.sampleSnapshots(ctx, options, endsAt, markers, logs, write); err != nil {
+	if err := application.sampleSnapshots(ctx, options, markers, logs, write); err != nil {
 		return err
 	}
 	if err := evidence.finish(ctx, write); err != nil {
@@ -119,11 +120,14 @@ func (application *Collector) Capture(ctx context.Context, options Options) (res
 		return write(Event{Time: time.Now().UTC(), Type: EventCompleted, Message: "Capture stopped by signal."})
 	}
 
-	return application.finalizeCapture(ctx, write)
+	return application.finalizeCapture(signalContext, finalSnapshotTimeBudget{
+		collection:                finalSnapshotCollectionTimeout,
+		resultWaitAfterCollection: finalSnapshotResultWaitAfterCollectionTimeout,
+	}, write)
 }
 
 // finish is registered before collecting snapshots, so every return preserves
-// available evidence before closing its writers. It never extends ctx's deadline.
+// available evidence before closing its writers.
 type captureEvidence struct {
 	markers  *markerReader
 	logs     <-chan Event
@@ -137,7 +141,9 @@ func (evidence *captureEvidence) finish(ctx context.Context, write func(Event) e
 	}
 	evidence.finished = true
 	evidence.stopLogs()
-	journalErr := drainJournal(ctx, evidence.logs, write)
+	drain, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), liveJournalDrainTimeoutAfterStop)
+	defer cancelDrain()
+	journalErr := drainJournal(drain, evidence.logs, write)
 	markerErr := evidence.markers.finish(write)
 	return errors.Join(journalErr, markerErr)
 }
@@ -269,21 +275,47 @@ func expired(ctx context.Context) bool {
 	return ctx.Err() != nil
 }
 
-// finalizeCapture records the closing snapshot within
-// whatever remains of the capture window.
-func (application *Collector) finalizeCapture(ctx context.Context, write func(Event) error) error {
-	if final, finalErr := application.snapshotWithin(ctx); finalErr == nil {
-		if err := write(Event{Time: final.Timestamp, Type: EventFinal, Snapshot: &final}); err != nil {
-			return err
-		}
-	} else if err := write(Event{Time: time.Now().UTC(), Type: EventError, Message: "Final snapshot unavailable: " + finalErr.Error()}); err != nil {
+type finalSnapshotTimeBudget struct {
+	collection                time.Duration
+	resultWaitAfterCollection time.Duration
+}
+
+type finalSnapshotCollectionResult struct {
+	snapshot                  Snapshot
+	collectionTimeoutExceeded bool
+}
+
+func (application *Collector) finalizeCapture(signalContext context.Context, budget finalSnapshotTimeBudget, write func(Event) error) error {
+	collection, cancelCollection := context.WithTimeout(signalContext, budget.collection)
+	defer cancelCollection()
+	resultWait, cancelResultWait := context.WithTimeout(signalContext, budget.collection+budget.resultWaitAfterCollection)
+	defer cancelResultWait()
+	result, err := collectWithin(resultWait, func() (finalSnapshotCollectionResult, error) {
+		snapshot, err := application.Snapshot(collection)
+
+		return finalSnapshotCollectionResult{snapshot: snapshot, collectionTimeoutExceeded: collection.Err() != nil}, err
+	})
+	if signalContext.Err() != nil {
+		return write(Event{Time: time.Now().UTC(), Type: EventCompleted, Message: "Capture stopped by signal during the final snapshot."})
+	}
+	if err := write(finalSnapshotEvent(result, err, resultWait.Err() != nil, budget)); err != nil {
 		return err
 	}
-	if expired(ctx) {
-		return write(Event{Time: time.Now().UTC(), Type: EventTimeout, Message: "Capture deadline reached."})
+
+	return write(Event{Time: time.Now().UTC(), Type: EventCompleted, Message: "Capture finished."})
+}
+
+func finalSnapshotEvent(result finalSnapshotCollectionResult, err error, resultWaitExceeded bool, budget finalSnapshotTimeBudget) Event {
+	switch {
+	case resultWaitExceeded:
+		return Event{Time: time.Now().UTC(), Type: EventPartialFinal, Message: fmt.Sprintf("Final snapshot returned no data within %s: %v", budget.collection+budget.resultWaitAfterCollection, err)}
+	case err != nil:
+		return Event{Time: time.Now().UTC(), Type: EventError, Message: "Final snapshot unavailable: " + err.Error()}
+	case result.collectionTimeoutExceeded:
+		return Event{Time: result.snapshot.Timestamp, Type: EventPartialFinal, Snapshot: &result.snapshot, Message: fmt.Sprintf("Final snapshot collection exceeded its %s budget; collectors still running at that point report their errors in the snapshot.", budget.collection)}
 	}
 
-	return write(Event{Time: time.Now().UTC(), Type: EventCompleted, Message: "Capture finished within its deadline."})
+	return Event{Time: result.snapshot.Timestamp, Type: EventFinal, Snapshot: &result.snapshot}
 }
 
 type captureOutput struct {
@@ -339,19 +371,13 @@ func sampleInterval(verbosity string) time.Duration {
 	return normalSampleInterval
 }
 
-// sampleSnapshots records periodic snapshots until the capture must be
-// finalized, reserving time to close the journal and take the final snapshot.
-func (application *Collector) sampleSnapshots(ctx context.Context, options Options, endsAt time.Time, markers *markerReader, logs <-chan Event, write func(Event) error) error {
+// sampleSnapshots records periodic snapshots until the capture window closes.
+func (application *Collector) sampleSnapshots(ctx context.Context, options Options, markers *markerReader, logs <-chan Event, write func(Event) error) error {
 	ticker := time.NewTicker(sampleInterval(options.Verbosity))
 	defer ticker.Stop()
-	reserve := min(finalizeReserve, options.Capture/finalizeReserveDivisor)
-	finalize := time.NewTimer(time.Until(endsAt.Add(-reserve)))
-	defer finalize.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
-		case <-finalize.C:
 			return nil
 		case event, open := <-logs:
 			if !open {

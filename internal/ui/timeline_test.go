@@ -157,3 +157,26 @@ func TestTimelineDetectsOutputChangeWithStableCounters(t *testing.T) {
 		t.Fatalf("output change disappeared: %v", lines)
 	}
 }
+
+func TestTimelineShowsPartialFinalSnapshots(t *testing.T) {
+	t.Parallel()
+	initial := &diagnostics.Snapshot{}
+	initial.Service.ActiveState, initial.Service.SubState = "active", "running"
+	partial := &diagnostics.Snapshot{}
+	partial.Service.ActiveState, partial.Service.SubState = "failed", "failed"
+	stamp := time.Date(2026, 9, 18, 20, 0, 0, 0, time.UTC)
+	lines := timeline([]diagnostics.Event{
+		{Time: stamp, Type: diagnostics.EventInitial, Snapshot: initial},
+		{Time: stamp.Add(time.Second), Type: diagnostics.EventPartialFinal, Snapshot: partial, Message: "collection exceeded its budget"},
+		{Time: stamp.Add(2 * time.Second), Type: diagnostics.EventPartialFinal, Message: "returned no data"},
+	})
+	want := []string{
+		"20:00:00 service active/running, proxy  pid 0",
+		"20:00:01 partial-final: collection exceeded its budget",
+		"20:00:01 service active/running -> failed/failed",
+		"20:00:02 partial-final: returned no data",
+	}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("timeline =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}

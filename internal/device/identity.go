@@ -12,11 +12,16 @@ import (
 )
 
 const (
-	infoFirmware     = "firmware"
-	versionFileLimit = 128
-	ubntInfoTimeout  = 2 * time.Second
-	sysIDLength      = 4
+	infoFirmware                    = "firmware"
+	versionFileLimit                = 128
+	ubntInfoTimeout                 = 2 * time.Second
+	ubntDeviceInfoQueriesPerInspect = 3
+	sysIDLength                     = 4
 )
+
+// MaximumInspectDuration is how long Inspect runs when every ubnt-device-info
+// query reaches its timeout.
+const MaximumInspectDuration = ubntDeviceInfoQueriesPerInspect * ubntInfoTimeout
 
 var (
 	firmwareVersion   = regexp.MustCompile(`^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`)
