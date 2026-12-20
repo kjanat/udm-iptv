@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +35,14 @@ const (
 	downloadTimeout = 10 * time.Minute
 )
 
-var errDownloadStatus = errors.New("download returned")
+var (
+	errDownloadStatus                    = errors.New("download returned")
+	errLiteDatabaseHasNoRows             = errors.New("the Lite database has no rows")
+	errUnrecognizedAutonomousSystemField = errors.New("asn is neither null nor an AS number")
+	errCatalogSystemsWithoutPrefixes     = errors.New("catalog systems without prefixes in the Lite database")
+)
+
+var ipinfoAutonomousSystemPattern = regexp.MustCompile(`^AS[1-9][0-9]{0,9}$`)
 
 func main() {
 	if err := run(os.Args[1:], os.Stderr); err != nil {
@@ -138,39 +146,93 @@ func (d *download) Close() error {
 	return nil
 }
 
-// extract keeps the prefixes announced by the wanted systems, sorted by
+// extract keeps the prefixes announced by the catalog systems, sorted by
 // system number and prefix.
-func extract(source io.Reader, wanted map[string]bool) ([]config.ProviderNetwork, error) {
+func extract(source io.Reader, catalogSystems map[string]bool) ([]config.ProviderNetwork, error) {
 	reader, err := gzip.NewReader(source)
 	if err != nil {
 		return nil, fmt.Errorf("open the Lite database: %w", err)
 	}
-	var networks []config.ProviderNetwork
-	decoder := json.NewDecoder(bufio.NewReader(reader))
-	for {
-		var row struct {
-			Network string `json:"network"`
-			ASN     string `json:"asn"`
-		}
-		err := decoder.Decode(&row)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read the Lite database: %w", err)
-		}
-		if !wanted[row.ASN] {
-			continue
-		}
-		prefix, err := parseNetwork(row.Network)
-		if err != nil {
-			return nil, fmt.Errorf("network of %s: %w", row.ASN, err)
-		}
-		networks = append(networks, config.ProviderNetwork{ASN: row.ASN, Prefix: prefix})
+	networks, rowCount, err := readCatalogSystemNetworks(json.NewDecoder(bufio.NewReader(reader)), catalogSystems)
+	if err != nil {
+		return nil, err
+	}
+	if rowCount == 0 {
+		return nil, errLiteDatabaseHasNoRows
+	}
+	if err := requirePrefixesForEveryCatalogSystem(networks, catalogSystems); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(networks, compareNetworks)
 
 	return slices.CompactFunc(networks, func(a, b config.ProviderNetwork) bool { return a == b }), nil
+}
+
+func readCatalogSystemNetworks(decoder *json.Decoder, catalogSystems map[string]bool) ([]config.ProviderNetwork, int, error) {
+	var networks []config.ProviderNetwork
+	rowCount := 0
+	for {
+		var row struct {
+			Network string          `json:"network"`
+			ASN     json.RawMessage `json:"asn"`
+		}
+		err := decoder.Decode(&row)
+		if errors.Is(err, io.EOF) {
+			return networks, rowCount, nil
+		}
+		if err != nil {
+			return nil, rowCount, fmt.Errorf("read the Lite database: %w", err)
+		}
+		rowCount++
+		asn, announced, err := parseAutonomousSystemField(row.ASN)
+		if err != nil {
+			return nil, rowCount, fmt.Errorf("row %d of the Lite database: %w", rowCount, err)
+		}
+		if !announced || !catalogSystems[asn] {
+			continue
+		}
+		prefix, err := parseNetwork(row.Network)
+		if err != nil {
+			return nil, rowCount, fmt.Errorf("network of %s: %w", asn, err)
+		}
+		networks = append(networks, config.ProviderNetwork{ASN: asn, Prefix: prefix})
+	}
+}
+
+// IPinfo Lite spells asn as "AS" and the number, or null for a network
+// without a system.
+func parseAutonomousSystemField(field json.RawMessage) (string, bool, error) {
+	if len(field) == 0 {
+		return "", false, fmt.Errorf("%w: the row has no asn field", errUnrecognizedAutonomousSystemField)
+	}
+	if bytes.Equal(field, []byte("null")) {
+		return "", false, nil
+	}
+	var asn string
+	if err := json.Unmarshal(field, &asn); err != nil || !ipinfoAutonomousSystemPattern.MatchString(asn) {
+		return "", false, fmt.Errorf("%w: %s", errUnrecognizedAutonomousSystemField, field)
+	}
+
+	return asn, true, nil
+}
+
+func requirePrefixesForEveryCatalogSystem(networks []config.ProviderNetwork, catalogSystems map[string]bool) error {
+	systemsWithPrefixes := map[string]bool{}
+	for _, network := range networks {
+		systemsWithPrefixes[network.ASN] = true
+	}
+	var systemsWithoutPrefixes []string
+	for asn := range catalogSystems {
+		if !systemsWithPrefixes[asn] {
+			systemsWithoutPrefixes = append(systemsWithoutPrefixes, asn)
+		}
+	}
+	if len(systemsWithoutPrefixes) == 0 {
+		return nil
+	}
+	slices.SortFunc(systemsWithoutPrefixes, func(a, b string) int { return cmp.Compare(systemNumber(a), systemNumber(b)) })
+
+	return fmt.Errorf("%w: %s", errCatalogSystemsWithoutPrefixes, strings.Join(systemsWithoutPrefixes, ", "))
 }
 
 // parseNetwork accepts a prefix or a single address; the Lite database lists
