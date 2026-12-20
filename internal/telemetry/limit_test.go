@@ -134,12 +134,12 @@ func TestPersistedBudgetRestartsWindowsStoredAheadOfTheSteppedBackClock(t *testi
 	}
 }
 
-func TestPersistedBudgetTreatsAMalformedRecordAsAnEmptyWindowAndRewritesIt(t *testing.T) {
+func TestPersistedBudgetTreatsAMalformedLineAsAnEmptyWindowAndRewritesIt(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 	minute, day := now.Unix()/secondsPerMinute, now.Unix()/secondsPerDay
 	for _, test := range []struct{ name, content string }{
-		{"short record", "123 4"},
+		{"short line", "123 4"},
 		{"words", "broken budget"},
 		{"negative minute counter", fmt.Sprintf("%d -1 %d 0\n", minute, day)},
 		{"negative day counter", fmt.Sprintf("%d 0 %d -1\n", minute, day)},
@@ -152,7 +152,7 @@ func TestPersistedBudgetTreatsAMalformedRecordAsAnEmptyWindowAndRewritesIt(t *te
 			dir := t.TempDir()
 			writeRateFileContentForTest(t, dir, []byte(test.content))
 			if err := allowPersistedReason(dir, "errors", 5, now); err != nil {
-				t.Fatalf("budget over a malformed record = %v, want allowed", err)
+				t.Fatalf("budget over a malformed line = %v, want allowed", err)
 			}
 			want := rateRecord{minute: minute, usedMinute: 1, day: day, usedDay: 1}
 			if got := readPersistedRateRecordForTest(t, dir); got != want {
@@ -197,26 +197,26 @@ func TestPersistedBudgetHealsEveryStateLeftByACrashBetweenTruncateAndWrite(t *te
 	}
 	for _, record := range [][]byte{written, fmt.Appendf(nil, "%d 3 %d 3\n", minute, day)} {
 		for length := range len(record) + 1 {
-			requireBudgetAllowedOverRecordPrefix(t, record[:length], now)
+			requireBudgetAllowedOverLinePrefix(t, record[:length], now)
 		}
 	}
 }
 
-func requireBudgetAllowedOverRecordPrefix(t *testing.T, prefix []byte, now time.Time) {
+func requireBudgetAllowedOverLinePrefix(t *testing.T, prefix []byte, now time.Time) {
 	t.Helper()
 	minute, day := now.Unix()/secondsPerMinute, now.Unix()/secondsPerDay
 	dir := t.TempDir()
 	writeRateFileContentForTest(t, dir, prefix)
 	if err := allowPersistedReason(dir, "errors", 5, now); err != nil {
-		t.Fatalf("budget over the record prefix %q = %v, want allowed", prefix, err)
+		t.Fatalf("budget over the line prefix %q = %v, want allowed", prefix, err)
 	}
 	got := readPersistedRateRecordForTest(t, dir)
 	if got.minute != minute || got.day != day || got.usedMinute < 1 || got.usedMinute > 4 {
-		t.Fatalf("budget over the record prefix %q = %+v", prefix, got)
+		t.Fatalf("budget over the line prefix %q = %+v", prefix, got)
 	}
 }
 
-func TestPersistedBudgetRewriteLeavesAConcurrentReaderAWholeRecord(t *testing.T) {
+func TestPersistedBudgetRewriteLeavesAConcurrentReaderAWholeLine(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
