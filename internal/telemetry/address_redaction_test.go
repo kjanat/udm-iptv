@@ -379,3 +379,33 @@ func TestMetricStringAttributesCarryAliases(t *testing.T) {
 		t.Fatalf("receivers = %q", receivers)
 	}
 }
+
+func TestAttachmentRedactionReplacesALeadingAddressFragment(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{"IPv4 fragment", "168.1.15 joined", "<address-fragment> joined"},
+		{"MAC fragment", "bb:cc:dd:ee:ff joined", "<address-fragment> joined"},
+		{"IPv6 fragment", "7:aabb:ccff:fedd:eeff joined", "<address-fragment> joined"},
+		{"fragment before whole addresses", "168.1.15 via 10.0.0.1", "<address-fragment> via <private-ip-1>"},
+		{"whole leading address", "192.168.1.15 joined", "<private-ip-1> joined"},
+		{"leading run with one separator", "1.15 joined", "1.15 joined"},
+		{"leading text", "joined 192.168.1.15", "joined <private-ip-1>"},
+		{"empty", "", ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			if got := string(newReportAddressAliases().redactBytesThatMayStartWithAnAddressFragment([]byte(testCase.text))); got != testCase.want {
+				t.Fatalf("redacted %q to %q, want %q", testCase.text, got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestFailureAttachmentStartingWithAnAddressFragmentCarriesThePlaceholder(t *testing.T) {
+	failure, _ := failAnOperationWithAddressesEverywhere(t, []byte("168.1.15 joined\nReceiver: "+receiverAddress+"\n"))
+	assertEqual(t, "diagnostics attachment", attachmentText(t, failure, attachmentName), "<address-fragment> joined\nReceiver: <private-ip-3>\n")
+}

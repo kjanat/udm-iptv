@@ -18,27 +18,53 @@ var (
 	errCaptureFailed     = errors.New("capture failed at 192.168.1.1")
 	errRecordFailure     = errors.New("failure")
 	errDiskFull          = errors.New("disk full")
+	errJournalctlExited  = errors.New("exit status 1")
 )
 
 type failedOutput struct{ err error }
 
-func TestJournalOutputBound(t *testing.T) {
-	output := &boundedJournal{limit: 8}
-	if n, err := output.Write([]byte("123456")); n != 6 || err != nil {
-		t.Fatal(n, err)
+func TestJournalOutputBoundStartsOnTheFirstWholeLineAfterTheCut(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name               string
+		limit              int
+		writes             []string
+		want               string
+		discardedLeadBytes int
+	}{
+		{"within the limit", 8, []string{"one\n", "two\n"}, "one\ntwo\n", 0},
+		{"later write cuts a buffered line", 8, []string{"one\ntwo\n", "three\n"}, "three\n", 8},
+		{"later write cuts right after a newline", 8, []string{"one\ntwo\n", "six\n"}, "two\nsix\n", 4},
+		{"one write longer than the limit", 8, []string{"one\ntwo\nthree\n"}, "three\n", 8},
+		{"write of exactly the limit after a partial line", 8, []string{"on", "e\nthree\n"}, "three\n", 4},
+		{"write of exactly the limit after a whole line", 8, []string{"on\n", "e\nthree\n"}, "e\nthree\n", 3},
+		{"no newline in the window", 8, []string{"192.168.1.15 up"}, " up", 12},
+		{"no newline or token boundary in the window", 4, []string{"192.168.1.15"}, "", 12},
+		{"no limit", 0, []string{"one\n"}, "", 4},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			output := &boundedJournal{limit: testCase.limit}
+			for _, write := range testCase.writes {
+				if n, err := output.Write([]byte(write)); n != len(write) || err != nil {
+					t.Fatal(n, err)
+				}
+			}
+			if output.String() != testCase.want || output.discardedLeadingBytes() != testCase.discardedLeadBytes {
+				t.Fatalf("bounded journal = %q after discarding %d bytes, want %q after %d", output.String(), output.discardedLeadingBytes(), testCase.want, testCase.discardedLeadBytes)
+			}
+		})
 	}
-	if n, err := output.Write([]byte("78901234")); n != 8 || err != nil {
-		t.Fatal(n, err)
+}
+
+func TestJournalStderrReportStartsOnTheFirstWholeLineAfterTheCut(t *testing.T) {
+	t.Parallel()
+	stderr := &boundedJournal{limit: 8}
+	if _, err := stderr.Write([]byte("one\ntwo\nthree\n")); err != nil {
+		t.Fatal(err)
 	}
-	if output.String() != "78901234" {
-		t.Fatal(output.String())
-	}
-	if n, err := output.Write([]byte("more")); n != 4 || err != nil {
-		t.Fatal(n, err)
-	}
-	if output.String() != "1234more" {
-		t.Fatal(output.String())
-	}
+	err := journalCommandError(errJournalctlExited, stderr)
+	assertDiagnosticDetails(t, err.Error(), `journalctl stderr "three"`, "discarded 8 leading stderr bytes")
 }
 
 func (output failedOutput) Write([]byte) (int, error) { return 0, output.err }

@@ -43,12 +43,30 @@ func TestFailureReportRetainsJournalAfterCancellation(t *testing.T) {
 }
 
 func TestJournalOutputMakesDiscardedBytesExplicit(t *testing.T) {
-	installJournalScript(t, "printf '%s' '1234567890'\n")
-	data, err := journalOutput(t.Context(), 4)
-	if string(data.data) != "7890" || !errors.Is(err, errJournalLimit) {
+	installJournalScript(t, "printf 'one\\ntwo\\nthree\\n'\n")
+	data, err := journalOutput(t.Context(), 8)
+	if string(data.data) != "three\n" || !errors.Is(err, errJournalLimit) {
 		t.Fatalf("bounded output = %q, %v", data, err)
 	}
-	assertDiagnosticDetails(t, err.Error(), "discarded 6 leading output bytes", "retained 4 bytes")
+	assertDiagnosticDetails(t, err.Error(), "discarded 8 leading output bytes", "retained 6 bytes")
+}
+
+func TestJournalOutputCutThroughAnAddressStartsOnTheNextRecord(t *testing.T) {
+	const fragment = `168.1.15"}`
+	const cutRecord = `{"MESSAGE":"lease 192.` + fragment
+	const nextRecord = `{"MESSAGE":"joined multicast group"}`
+	installJournalScript(t, "printf '%s\\n' '"+cutRecord+"' '"+nextRecord+"'\n")
+	data, err := journalOutput(t.Context(), len(fragment)+len("\n")+len(nextRecord)+len("\n"))
+	if !errors.Is(err, errJournalLimit) {
+		t.Fatalf("bounded output lost its limit error: %v", err)
+	}
+	var rendered strings.Builder
+	for _, entry := range parseJournal(data.data) {
+		rendered.WriteString(RenderEvent(entry.event()))
+	}
+	if strings.Contains(rendered.String(), "168.1.15") || !strings.Contains(rendered.String(), "joined multicast group") {
+		t.Fatalf("journal after the cut = %q", rendered.String())
+	}
 }
 
 func installJournalScript(t *testing.T, body string) {

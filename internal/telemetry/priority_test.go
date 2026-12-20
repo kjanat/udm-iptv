@@ -153,7 +153,8 @@ func TestSubprocessTailIsBoundedAndIndependentOfLogBudget(t *testing.T) {
 	_, _ = io.WriteString(writer, "last failure\n")
 	want := append(bytes.Clone(prefix), []byte("last failure\n")...)
 	got := failureOutput(t, r, transport)
-	if !bytes.Equal(got, want[len(want)-outputTailLimit:]) {
+	const restOfTheLineThatTheLimitCut = "ld\n"
+	if !bytes.Equal(got, want[len(want)-outputTailLimit+len(restOfTheLineThatTheLimitCut):]) {
 		t.Fatal("tail limit discarded the newest failure evidence")
 	}
 	if countProducts(transport.events).logs != 0 {

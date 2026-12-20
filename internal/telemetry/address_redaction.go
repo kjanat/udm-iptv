@@ -24,6 +24,7 @@ const (
 	addressClassPublicIPv4     = "public-ip"
 	addressClassIPv6           = "ipv6-address"
 	addressClassMAC            = "mac"
+	addressFragmentPlaceholder = "<address-fragment>"
 )
 
 const (
@@ -86,6 +87,22 @@ func (aliases *reportAddressAliases) redactBytes(text []byte) []byte {
 	}
 
 	return redacted
+}
+
+func (aliases *reportAddressAliases) redactBytesThatMayStartWithAnAddressFragment(text []byte) []byte {
+	leadingRunLength := 0
+	for leadingRunLength < len(text) && addressLiteralByte(text[leadingRunLength]) {
+		leadingRunLength++
+	}
+	leadingRun := text[:leadingRunLength]
+	if !runCanHoldAnAddress(leadingRun) {
+		return aliases.redactBytes(text)
+	}
+	if end, _ := aliases.longestAddressLiteralAt(leadingRun, 0); end > 0 {
+		return aliases.redactBytes(text)
+	}
+
+	return append([]byte(addressFragmentPlaceholder), aliases.redactBytes(text[leadingRunLength:])...)
 }
 
 func hexDigit(character byte) bool {
@@ -268,7 +285,7 @@ func redactEventAddresses(event *sentry.Event) {
 	attachments := make([]*sentry.Attachment, 0, len(event.Attachments))
 	for _, attachment := range event.Attachments {
 		attachments = append(attachments, compressLargeDiagnostics(&sentry.Attachment{
-			Filename: attachment.Filename, ContentType: attachment.ContentType, Payload: aliases.redactBytes(attachment.Payload),
+			Filename: attachment.Filename, ContentType: attachment.ContentType, Payload: aliases.redactBytesThatMayStartWithAnAddressFragment(attachment.Payload),
 		}))
 	}
 	event.Attachments = attachments

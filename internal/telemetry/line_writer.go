@@ -1,11 +1,13 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
 	"slices"
 	"sync"
+	"unicode"
 
 	"github.com/getsentry/sentry-go"
 
@@ -41,35 +43,60 @@ func (r *Reporter) LineWriter(_ context.Context, source string) io.Writer {
 }
 
 type outputTail struct {
-	owner  *Reporter
-	mu     sync.Mutex
-	buffer []byte
+	owner                          *Reporter
+	mu                             sync.Mutex
+	buffer                         []byte
+	bufferStartsMidwayThroughALine bool
 }
 
 func (tail *outputTail) Write(data []byte) (int, error) {
 	tail.mu.Lock()
 	defer tail.mu.Unlock()
-	n := len(data)
-	if !tail.owner.logsEnabled() {
-		tail.buffer = nil
-		return n, nil
+	streamed := len(tail.buffer) + len(data)
+	retained := 0
+	if tail.owner.logsEnabled() {
+		retained = min(streamed, outputTailLimit)
 	}
-	if n >= outputTailLimit {
-		tail.buffer = append(tail.buffer[:0], data[n-outputTailLimit:]...)
-	} else {
-		if discard := len(tail.buffer) + n - outputTailLimit; discard > 0 {
-			copy(tail.buffer, tail.buffer[discard:])
-			tail.buffer = tail.buffer[:len(tail.buffer)-discard]
-		}
+	discarded := streamed - retained
+	if discarded > 0 {
+		tail.bufferStartsMidwayThroughALine = byteOfTheBufferFollowedByData(tail.buffer, data, discarded-1) != '\n'
+	}
+	switch {
+	case discarded >= len(tail.buffer):
+		tail.buffer = append(tail.buffer[:0], data[discarded-len(tail.buffer):]...)
+	case discarded > 0:
+		kept := copy(tail.buffer, tail.buffer[discarded:])
+		tail.buffer = append(tail.buffer[:kept], data...)
+	default:
 		tail.buffer = append(tail.buffer, data...)
 	}
-	return n, nil
+	return len(data), nil
+}
+
+func byteOfTheBufferFollowedByData(buffer, data []byte, index int) byte {
+	if index < len(buffer) {
+		return buffer[index]
+	}
+	return data[index-len(buffer)]
 }
 
 func (tail *outputTail) bytes() []byte {
 	tail.mu.Lock()
 	defer tail.mu.Unlock()
+	if tail.bufferStartsMidwayThroughALine {
+		return slices.Clone(withoutThePartialLineAtTheStartOfACutTail(tail.buffer))
+	}
 	return slices.Clone(tail.buffer)
+}
+
+func withoutThePartialLineAtTheStartOfACutTail(text []byte) []byte {
+	if _, afterTheFirstNewline, found := bytes.Cut(text, []byte{'\n'}); found {
+		return afterTheFirstNewline
+	}
+	if tokenBoundary := bytes.IndexFunc(text, unicode.IsSpace); tokenBoundary >= 0 {
+		return text[tokenBoundary:]
+	}
+	return text[len(text):]
 }
 
 func (r *Reporter) logsEnabled() bool {

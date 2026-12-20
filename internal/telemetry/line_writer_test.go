@@ -68,6 +68,14 @@ func assertProxyOutputTail(t *testing.T, r *Reporter, want string) {
 	}
 }
 
+func assertLongProxyOutputTail(t *testing.T, r *Reporter, want string) {
+	t.Helper()
+	const shownBytes = 40
+	if got := string(r.outputTails["proxy"].bytes()); got != want {
+		t.Fatalf("proxy output tail of %d bytes starts with %q, want %d bytes starting with %q", len(got), got[:min(len(got), shownBytes)], len(want), want[:min(len(want), shownBytes)])
+	}
+}
+
 func TestLineWriterKeepsTheOutputTailWhileTheSavedConfigurationIsUnparsable(t *testing.T) {
 	r := newReporterWithSavedTelemetry(t, testSettings())
 	writer := r.LineWriter(t.Context(), "proxy")
@@ -142,4 +150,73 @@ func TestLineWriterClearsTheOutputTailOnOptOutAndResumesOnOptIn(t *testing.T) {
 			assertProxyOutputTail(t, r, "after the opt-in\n")
 		})
 	}
+}
+
+func TestOutputTailAttachmentStartsOnTheFirstWholeLineAfterTheLimitCutsThroughAnAddress(t *testing.T) {
+	const lineBeforeTheAddress = "seen "
+	for _, testCase := range []struct {
+		name     string
+		address  string
+		fragment string
+	}{
+		{"IPv4", "192.168.1.15", "168.1.15"},
+		{"MAC", "aa:bb:cc:dd:ee:ff", "bb:cc:dd:ee:ff"},
+		{"IPv6", "2001:db8:42:7:aabb:ccff:fedd:eeff", "7:aabb:ccff:fedd:eeff"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			r, transport := newRecordingReporter(t, testSettings())
+			writer := r.LineWriter(t.Context(), "proxy")
+			lineWithTheAddress := lineBeforeTheAddress + testCase.address + " joined\n"
+			discardedBytes := len(lineBeforeTheAddress) + len(testCase.address) - len(testCase.fragment)
+			wholeLineAfterTheCut := strings.Repeat("z", outputTailLimit-len(lineWithTheAddress)+discardedBytes-1) + "\n"
+			writeSubprocessOutput(t, writer, lineWithTheAddress)
+			writeSubprocessOutput(t, writer, wholeLineAfterTheCut)
+			if attachment := string(failureOutput(t, r, transport)); strings.Contains(attachment, testCase.fragment) || attachment != wholeLineAfterTheCut {
+				t.Fatalf("output tail attachment starts with %q, want the whole line after the cut", attachment[:len(testCase.fragment)])
+			}
+		})
+	}
+}
+
+func TestOutputTailKeepsTheFirstLineWhenTheLimitCutsRightAfterANewline(t *testing.T) {
+	r, _ := newRecordingReporter(t, testSettings())
+	defer r.Close()
+	writer := r.LineWriter(t.Context(), "proxy")
+	const discardedLine, keptLine = "discarded line\n", "kept line\n"
+	filler := strings.Repeat("z", outputTailLimit-len(keptLine)-1) + "\n"
+	writeSubprocessOutput(t, writer, discardedLine+keptLine)
+	writeSubprocessOutput(t, writer, filler)
+	assertLongProxyOutputTail(t, r, keptLine+filler)
+}
+
+func TestOutputTailWithoutANewlineInTheWindowStartsAtTheTokenBoundaryAfterTheCut(t *testing.T) {
+	r, _ := newRecordingReporter(t, testSettings())
+	defer r.Close()
+	writer := r.LineWriter(t.Context(), "proxy")
+	const lineStart, fragment = "seen 192.", "168.1.15"
+	rest := " joined " + strings.Repeat("z", outputTailLimit-len(fragment)-len(" joined "))
+	writeSubprocessOutput(t, writer, lineStart+fragment+rest)
+	assertLongProxyOutputTail(t, r, rest)
+}
+
+func TestOutputTailWithoutANewlineOrATokenBoundaryInTheWindowIsEmpty(t *testing.T) {
+	r, _ := newRecordingReporter(t, testSettings())
+	defer r.Close()
+	writer := r.LineWriter(t.Context(), "proxy")
+	writeSubprocessOutput(t, writer, "seen a")
+	writeSubprocessOutput(t, writer, strings.Repeat("a", outputTailLimit))
+	assertLongProxyOutputTail(t, r, "")
+}
+
+func TestOutputTailAfterOptInStartsOnTheFirstWholeLineWhenTheOptOutCutALine(t *testing.T) {
+	r := newReporterWithSavedTelemetry(t, testSettings())
+	writer := r.LineWriter(t.Context(), "proxy")
+	writeSubprocessOutput(t, writer, "before the opt-out\n")
+	logsOff := testSettings()
+	logsOff.Logs = false
+	saveTelemetryForReporter(t, r, logsOff)
+	writeSubprocessOutput(t, writer, "join from 192.")
+	saveTelemetryForReporter(t, r, testSettings())
+	writeSubprocessOutput(t, writer, "168.1.15 resumed\nafter the opt-in\n")
+	assertProxyOutputTail(t, r, "after the opt-in\n")
 }

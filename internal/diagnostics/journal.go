@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -34,9 +35,10 @@ type journalEntry struct {
 }
 
 type boundedJournal struct {
-	buf     []byte
-	limit   int
-	dropped int
+	buf                         []byte
+	limit                       int
+	dropped                     int
+	bufStartsMidwayThroughALine bool
 }
 
 func (output *boundedJournal) Write(data []byte) (int, error) {
@@ -46,14 +48,23 @@ func (output *boundedJournal) Write(data []byte) (int, error) {
 		return len(data), nil
 	}
 	if len(data) >= output.limit {
-		output.dropped += len(output.buf) + len(data) - output.limit
-		output.buf = append(output.buf[:0], data[len(data)-output.limit:]...)
+		cut := len(data) - output.limit
+		switch {
+		case cut > 0:
+			output.bufStartsMidwayThroughALine = data[cut-1] != '\n'
+		case len(output.buf) > 0:
+			output.bufStartsMidwayThroughALine = output.buf[len(output.buf)-1] != '\n'
+		}
+		output.dropped += len(output.buf) + cut
+		output.buf = append(output.buf[:0], data[cut:]...)
 		return len(data), nil
 	}
 	total := len(output.buf) + len(data)
 	if total > output.limit {
-		output.dropped += total - output.limit
-		output.buf = append(output.buf[total-output.limit:], data...)
+		cut := total - output.limit
+		output.bufStartsMidwayThroughALine = output.buf[cut-1] != '\n'
+		output.dropped += cut
+		output.buf = append(output.buf[cut:], data...)
 		return len(data), nil
 	}
 	output.buf = append(output.buf, data...)
@@ -61,11 +72,28 @@ func (output *boundedJournal) Write(data []byte) (int, error) {
 }
 
 func (output *boundedJournal) Bytes() []byte {
+	if output.bufStartsMidwayThroughALine {
+		return withoutThePartialLineAtTheStartOfACutTail(output.buf)
+	}
 	return output.buf
 }
 
+func (output *boundedJournal) discardedLeadingBytes() int {
+	return output.dropped + len(output.buf) - len(output.Bytes())
+}
+
+func withoutThePartialLineAtTheStartOfACutTail(text []byte) []byte {
+	if _, afterTheFirstNewline, found := bytes.Cut(text, []byte{'\n'}); found {
+		return afterTheFirstNewline
+	}
+	if tokenBoundary := bytes.IndexFunc(text, unicode.IsSpace); tokenBoundary >= 0 {
+		return text[tokenBoundary:]
+	}
+	return text[len(text):]
+}
+
 func (output *boundedJournal) String() string {
-	return string(output.buf)
+	return string(output.Bytes())
 }
 
 type journalResult struct {
@@ -82,14 +110,14 @@ func journalOutput(ctx context.Context, limit int, arguments ...string) (journal
 	command.WaitDelay = time.Second
 	err := journalCommandError(command.Run(), stderr)
 	if output.dropped > 0 {
-		err = errors.Join(err, fmt.Errorf("%w: discarded %d leading output bytes; retained %d bytes", errJournalLimit, output.dropped, len(output.buf)))
+		err = errors.Join(err, fmt.Errorf("%w: discarded %d leading output bytes; retained %d bytes", errJournalLimit, output.discardedLeadingBytes(), len(output.Bytes())))
 	}
 	return journalResult{data: output.Bytes(), stderr: stderr.Bytes()}, err
 }
 
 func journalCommandError(err error, stderr *boundedJournal) error {
 	if stderr.dropped > 0 {
-		err = errors.Join(err, fmt.Errorf("%w: discarded %d leading stderr bytes", errJournalLimit, stderr.dropped))
+		err = errors.Join(err, fmt.Errorf("%w: discarded %d leading stderr bytes", errJournalLimit, stderr.discardedLeadingBytes()))
 	}
 	if detail := strings.TrimSpace(stderr.String()); detail != "" && err != nil {
 		return fmt.Errorf("journalctl stderr %q: %w", detail, err)
@@ -104,7 +132,7 @@ func journalCommandError(err error, stderr *boundedJournal) error {
 type journalRecord map[string]json.RawMessage
 
 // parseJournal retains malformed records as explicit errors, including the raw
-// bytes. A bounded read can cut the first record; that loss stays observable.
+// bytes.
 func parseJournal(data []byte) []journalEntry {
 	var entries []journalEntry
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
