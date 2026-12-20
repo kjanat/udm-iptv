@@ -351,7 +351,7 @@ func TestInstallRefusesToOverwriteAConfigurationSavedAfterItLoaded(t *testing.T)
 		{name: "fresh console left unconfigured", wantInstallToSaveTheConfiguration: true},
 		{name: "fresh console left unconfigured without the wizard", nonInteractive: true, wantInstallToSaveTheConfiguration: true},
 		{name: "file created while the fresh install wizard is open", changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration, wantInstallToBeRefused: true},
-		{name: "file created while the legacy import wizard is open", legacyConfigurationFound: true, changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration, wantInstallToBeRefused: true},
+		{name: "file created while the wizard edits an imported v4 configuration", legacyConfigurationFound: true, changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration, wantInstallToBeRefused: true},
 		{name: "file created before a non-interactive fresh install takes the lock", nonInteractive: true, changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration, wantInstallToBeRefused: true},
 		{name: "saved file changed before a package install takes the lock", configurationFileBeforeInstall: true, nonInteractive: true, changeConfigurationFileBeforeTheInstallerLockIsTaken: saveConcurrentDebugConfiguration},
 	} {
