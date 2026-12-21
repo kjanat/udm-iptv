@@ -175,6 +175,12 @@ export const wordingMatches = (text, searchText) => findMatches(text, wordingRul
 const TOP_LEVEL_DECL = /^(?:package|const|func|type|var)\b/;
 const GO_STRING = /"(?:[^"\\\n]|\\.)*"|`[^`]*`/g;
 const GO_STRUCT_TAG = /^`\w+:"/;
+const GO_TEST_FILE = /_test\.go$/;
+const GO_FORMAT_VERB = /%[-+# 0]*(?:\[\d+\])?(?:\d+|\*)?(?:\.(?:\[\d+\])?(?:\d+|\*)?)?(?:\[\d+\])?[A-Za-z%]/g;
+const GO_FORMAT_VERB_PLACEHOLDER = '\0';
+const WORD_NEXT_TO_WORD_OR_FORMAT_VERB_PLACEHOLDER =
+	/\p{L}+[,.:;!?]*\s[\s,.:;!?]*(?:\p{L}|\0)|\0[,.:;!?]*\s[\s,.:;!?]*\p{L}/u;
+const SHELL_SYNTAX = /;;|;\s*fi\b|;\s*exit\s+\d|[012]?>&[012]|>\s*\/dev\/null|\$(?:[{(@*#?]|\d|[A-Za-z_])/;
 const MD_ITEM = /^\s*(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|\||>\s)/;
 
 /** @param {string} path @returns {Lang | null} */
@@ -269,12 +275,18 @@ function detailsFor(group, nextLine, sourceLines) {
 	return { reasons: reasonsFrom(matches), matches };
 }
 
+/** @param {string} text */
+const isProseString = text =>
+	WORD_NEXT_TO_WORD_OR_FORMAT_VERB_PLACEHOLDER.test(text.replace(GO_FORMAT_VERB, GO_FORMAT_VERB_PLACEHOLDER))
+	&& !SHELL_SYNTAX.test(text);
+
 /** @param {string} line */
-function goStringTexts(line) {
+function goProseStrings(line) {
 	const literals = [];
 	for (const match of line.matchAll(GO_STRING)) {
 		if (GO_STRUCT_TAG.test(match[0])) continue;
-		literals.push({ text: match[0].slice(1, -1), offset: match.index + 1 });
+		const text = match[0].slice(1, -1);
+		if (isProseString(text)) literals.push({ text, offset: match.index + 1 });
 	}
 	return literals;
 }
@@ -375,8 +387,8 @@ export function groupsFromPatch(path, patch, source) {
 				}
 			} else {
 				flush(content);
-				if (lang === 'go') {
-					const matches = goStringTexts(content).flatMap(literal => wordingMatches(literal.text).map(match => ({
+				if (lang === 'go' && !GO_TEST_FILE.test(path)) {
+					const matches = goProseStrings(content).flatMap(literal => wordingMatches(literal.text).map(match => ({
 						...match,
 						start: match.start + literal.offset,
 						end: match.end + literal.offset,
@@ -1031,7 +1043,7 @@ if (import.meta.main) {
 		|| positional.length > 1 || (args.includes('--rules') && positional.length > 0);
 	if (invalid || args.includes('--help') || args.includes('-h')) {
 		console.log(
-			'usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go strings. Vendor paths, unsupported file types, Markdown code fences and Go struct tags are outside the source scan.\nPR descriptions are scanned in full. On a PR push, Comment Cop scans the commits that the push added. Opening or reopening a PR scans every commit. A local run scans every commit after <base-ref>.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.',
+			'usage: comment-cop.mjs [--json] [<base-ref>]\n       comment-cop.mjs --rules\n\n--json   Print findings with rule IDs, matching text and offsets.\n--rules  Print the rule catalog and guidance.\n\nSuppressions: none. Every wording match is reported.\n\nSource scan: comments, Markdown prose and Go prose strings. A Go prose string holds a word next to another word or a fmt verb, with whitespace and optional punctuation between them, and has no shell syntax. Vendor paths, unsupported file types, Markdown code fences, Go struct tags and strings in Go test files are outside the source scan.\nPR descriptions are scanned in full. On a PR push, Comment Cop scans the commits that the push added. Opening or reopening a PR scans every commit. A local run scans every commit after <base-ref>.\nOffsets: zero-based UTF-16 positions within each finding text, with an exclusive end.',
 		);
 		process.exitCode = invalid ? 2 : 0;
 	} else if (args.includes('--rules')) {

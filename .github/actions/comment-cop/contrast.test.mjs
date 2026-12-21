@@ -88,7 +88,9 @@ test('handles line wrapping and independent string literals', () => {
 	const groups = groupsFromPatch('status.go', '@@ -0,0 +1,1 @@\n+message := "Services remain uninterrupted."\n');
 	assert.equal(groups[0].reasons.includes(contrast), true);
 	assert.deepEqual(
-		groupsFromPatch('status.go', '@@ -0,0 +1,1 @@\n+fields := []string{"remain", "unchanged"}\n').map(g => g.reasons),
+		groupsFromPatch('status.go', '@@ -0,0 +1,1 @@\n+fields := []string{"services remain", "unchanged here"}\n').map(g =>
+			g.reasons
+		),
 		[['stock technical wording']],
 	);
 });

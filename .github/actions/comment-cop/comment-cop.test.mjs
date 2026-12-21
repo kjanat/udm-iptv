@@ -261,6 +261,145 @@ test('ignores Go struct tags and strings without tells', () => {
 	assert.deepEqual(groups, []);
 });
 
+test('ignores string literals in Go test files', () => {
+	const workarounds = new Map([
+		['internal/config/config_test.go', [
+			'\t\t{"unquoted words keep inner whitespace", "IPTV_X=a  b \\t\\n", map[string]string{"IPTV_X": "a  b"}},',
+			'\t\t{"hash and semicolon comment lines", "# c\\n  ; c\\n;IPTV_X=1\\n\\t#IPTV_Y=2\\nIPTV_Z=3\\n", map[string]string{"IPTV_Z": "3"}},',
+		]],
+		['internal/proxyinventory/inspect_timeout_budget_test.go', [
+			'\twriteExecutableFakeScript(t, filepath.Join(pathDirectory, "dpkg-query"), "case \\"$*\\" in\\n"+',
+			'\t\t"\'-S "+commands.discoveredImproxyPath+"\') printf \'improxy: %s\\\\n\' \\"$2\\" ;;\\n"+',
+			"\t\t\"'-W -f=${Version} improxy') printf '%s' '\"+fakeImproxyPackageVersion+\"' ;;\\n\"+",
+			'\t\t"*) printf \'dpkg-query: no path found matching pattern %s\\\\n\' \\"$*\\" >&2\\n   exit 1 ;;\\n"+',
+			'\t\t"esac\\n")',
+		]],
+		['internal/installer/package_migration_test.go', [
+			'\thandover := filepath.Join(state, "legacy-network.pending")',
+			'\t\tassertPackageScriptSyncedTheFileBeforeTheRename(t, synced[0], "legacy-network.", handover)',
+		]],
+		['internal/service/daemon_test.go', [
+			'\t\t\tt.Fatalf("the netlink %s reader outlived the reconciler of a released record", name)',
+		]],
+		['internal/network/lease_test.go', [
+			'\t\tt.Fatalf("start after the kernel removed a recorded route: %v", err)',
+			'\t\tt.Fatalf("failed delete of a recorded route: %v", err)',
+		]],
+	]);
+	const flaggedLines = Object.fromEntries(
+		[...workarounds].map(([path, lines]) => {
+			const patch = `@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n`;
+			return [path, groupsFromPatch(path, patch).map(group => group.start)];
+		}),
+	);
+
+	assert.deepEqual(flaggedLines, {
+		'internal/config/config_test.go': [],
+		'internal/proxyinventory/inspect_timeout_budget_test.go': [],
+		'internal/installer/package_migration_test.go': [],
+		'internal/service/daemon_test.go': [],
+		'internal/network/lease_test.go': [],
+	});
+});
+
+test('scans comments in Go test files', () => {
+	const groups = groupsFromPatch('internal/network/lease_test.go', '@@ -0,0 +1,1 @@\n+\t// Keep the recorded route.\n');
+
+	assert.deepEqual(groups.map(group => group.reasons), [['stock technical wording']]);
+});
+
+test('ignores Go strings without two words', () => {
+	const groups = groupsFromPatch(
+		'internal/installer/legacy_network.go',
+		`\
+@@ -0,0 +1,4 @@
++\tv4EnvironmentFileCommentStart = "#;"
++\tlegacyNetworkPending = "legacy-network.pending"
++\treturn strings.Join(parts, "; ")
++\tcommand.MarkFlagsMutuallyExclusive("keep-config", "keep-data", "purge")
+`,
+	);
+
+	assert.deepEqual(groups, []);
+});
+
+test('ignores Go format strings with only fmt verbs and punctuation', () => {
+	const groups = groupsFromPatch(
+		'internal/config/v4_environment_file.go',
+		`\
+@@ -0,0 +1,5 @@
++\tv4EnvironmentFileCommentStart = "#\\x3b"
++\treturn fmt.Sprintf("%v; %v", systemErr, offlineErr)
++\treturn fmt.Sprintf("%s;%-8s; %[2]q", key, value)
++\treturn fmt.Sprintf("%d%%; %.2f", count, ratio)
++\treturn fmt.Sprintf("%s=%q; %s", key, value, rest)
+`,
+	);
+
+	assert.deepEqual(groups, []);
+});
+
+test('flags words next to words or fmt verbs across whitespace and punctuation', () => {
+	const groups = groupsFromPatch(
+		'internal/proxyinventory/inventory.go',
+		`\
+@@ -0,0 +1,5 @@
++\t\titem.Reason = fmt.Sprintf("system: %v; offline: %v", systemErr, offlineErr)
++\t\titem.Reason = fmt.Sprintf("system: %v, recorded: %v", systemErr, offlineErr)
++\t\titem.Reason = "system; offline"
++\treturn fmt.Sprintf("%s%s  remaining %s  %s", state, identity, remaining, keys)
++\t\tlines = append(lines, fmt.Sprintf("Networks %d–%d of %d", start+1, end, len(p.rows)))
+`,
+	);
+
+	assert.deepEqual(groups.map(group => [group.start, group.reasons]), [
+		[1, ['semicolon-joined prose']],
+		[2, ['stock technical wording']],
+		[3, ['semicolon-joined prose']],
+		[4, ['stock technical wording']],
+		[5, ['em dash']],
+	]);
+});
+
+test('ignores Go strings with shell syntax', () => {
+	const groups = groupsFromPatch(
+		'internal/service/terminal.go',
+		`\
+@@ -0,0 +1,6 @@
++\tscript := "start) run the service ;;"
++\tscript = "if test -e /run/marker then remove the marker; fi"
++\tscript = "remove the marker; exit 1"
++\tscript = "keep the output 2>&1"
++\tscript = "keep the output >/dev/null"
++\tscript = "echo keep the $HOME value"
+`,
+	);
+
+	assert.deepEqual(groups, []);
+});
+
+test('flags prose in Go error and output strings', () => {
+	const groups = groupsFromPatch(
+		'internal/cli/configure.go',
+		`\
+@@ -0,0 +1,5 @@
++var ErrNotConfigured = errors.New("udm-iptv is not configured; run udm-iptv install")
++\treturn fmt.Errorf("import the legacy configuration: %w", err)
++\treturn fmt.Sprintf("%s: %s is a %s, not a VLAN.\\n", label, name, kind)
++var errNetworkFormat = errors.New("copy both parts from your provider; do not guess the size")
++\tt.Log("Reinstall standalone using the preserved proxy; then purge")
+`,
+	);
+
+	assert.deepEqual(groups.map(group => [group.start, group.reasons]), [
+		[1, ['semicolon-joined prose']],
+		[2, ['stock technical wording']],
+		[3, ['"X, not Y"']],
+		[4, ['semicolon-joined prose']],
+		[5, ['semicolon-joined prose']],
+	]);
+});
+
 test('scans Markdown prose but skips fenced code', () => {
 	const groups = groupsFromPatch(
 		'docs/checks.md',

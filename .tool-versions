@@ -1,0 +1,6 @@
+golang               1.27.5
+golangci-lint        2.16.0
+goreleaser           2.20.6
+tombi                latest
+npm:@kjanat/fmt      latest
+npm:@kprint/kprint   latest

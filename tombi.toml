@@ -1,0 +1,13 @@
+#:schema tombi://www.schemastore.org/tombi.json
+#:tombi toml-version = "v1.1.0"
+# Full structure example: https://tombi-toml.github.io/tombi/docs/configuration#full-structure
+#
+# curl -fsSLo "${OUT:-tombi.toml}" https://raw.githubusercontent.com/kjanat/kjanat/HEAD/configs/tombi.toml
+
+extends      = ["https://raw.githubusercontent.com/kjanat/kjanat/master/configs/tombi.toml"]
+toml-version = "v1.0.0"
+
+[files]
+include              = ["**/*.toml", "**/.*.toml"]
+exclude              = ["**/fixtures", "**/.cache/**/*.toml"]
+respect-ignore-files = true
