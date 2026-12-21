@@ -23,7 +23,7 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-latest, packages: ./... }
-          # The router runs arm64, where wazero compiles the git-remote-refs component with its arm64 backend.
+          # The router runs arm64.
           - { runner: ubuntu-24.04-arm, packages: ./internal/updater }
     steps:
       - &Checkout

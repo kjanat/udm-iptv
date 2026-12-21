@@ -15,7 +15,7 @@ require (
 	github.com/getsentry/sentry-go v0.50.1
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/google/go-github/v80 v80.0.0
-	github.com/kjanat/git-remote-refs/go v0.6.0
+	github.com/kjanat/git-remote-refs v0.7.0
 	github.com/klauspost/compress v1.21.0
 	github.com/moby/moby/client v0.6.4
 	github.com/opencontainers/image-spec v1.1.1
@@ -54,8 +54,6 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/kjanat/wacogo v0.7.1 // indirect
-	github.com/kjanat/wazero v1.12.3 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/mattn/go-runewidth v0.0.33 // indirect
 	github.com/mitchellh/hashstructure/v2 v2.0.2 // indirect

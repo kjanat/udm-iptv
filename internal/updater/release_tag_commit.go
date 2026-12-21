@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
-	gitremoterefs "github.com/kjanat/git-remote-refs/go"
+	gitremoterefs "github.com/kjanat/git-remote-refs"
 )
 
 const (
@@ -25,12 +25,11 @@ func githubGitRepositoryCloneURL(owner, repository string) string {
 	return "https://github.com/" + owner + "/" + repository + ".git"
 }
 
-func resolveReleaseTagCommitThroughGitSmartHTTP(ctx context.Context, httpClient *http.Client, gitRepositoryURL, releaseTag string) (_ string, result error) {
-	client, err := gitremoterefs.NewWithOptions(ctx, httpClient, gitremoterefs.ClientOptions{MaxResponseBytes: releaseTagLookupResponseByteLimit})
+func resolveReleaseTagCommitThroughGitSmartHTTP(ctx context.Context, httpClient *http.Client, gitRepositoryURL, releaseTag string) (string, error) {
+	client, err := gitremoterefs.NewWithOptions(httpClient, gitremoterefs.ClientOptions{MaxResponseBytes: releaseTagLookupResponseByteLimit})
 	if err != nil {
-		return "", fmt.Errorf("start the git-remote-refs client: %w", err)
+		return "", fmt.Errorf("configure the git-remote-refs client: %w", err)
 	}
-	defer func() { result = errors.Join(result, client.Close(context.WithoutCancel(ctx))) }()
 	releaseTagRefName := releaseTagRefNamespace + releaseTag
 	releaseTagCommit := ""
 	err = client.WithSession(ctx, gitRepositoryURL, func(session *gitremoterefs.Session) error {

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	gitremoterefs "github.com/kjanat/git-remote-refs/go"
+	gitremoterefs "github.com/kjanat/git-remote-refs"
 )
 
 // The kjanat-udm-iptv fixtures are the responses github.com sent to git-remote-refs v0.6.0 for refs/tags/v5.0.0-preview.13, and the blob fixture is `git pack-objects` output for a tag that names a blob.
@@ -242,17 +242,17 @@ func TestReleaseTagCommitRefusesATagThatNamesABlob(t *testing.T) {
 	}
 }
 
-func TestReleaseTagCommitReportsAClientThatFailsToStart(t *testing.T) {
+func TestReleaseTagCommitLookupWithACancelledContextSendsNoGitRequests(t *testing.T) {
 	t.Parallel()
 	repositoryURL, client, requests := startFakeGitSmartHTTPServer(t, recordedGitHubReleaseTagResponses(t))
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := resolveReleaseTagCommitThroughGitSmartHTTP(cancelled, client, repositoryURL, recordedGitHubReleaseTag)
-	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "start the git-remote-refs client") {
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, errReleaseTagLookupFailed) {
 		t.Fatalf("lookup with a cancelled context: %v", err)
 	}
 	if listings, fetches := requests.snapshot(); len(listings) != 0 || len(fetches) != 0 {
-		t.Fatalf("a client that failed to start sent ls-refs %q and fetch %q", listings, fetches)
+		t.Fatalf("a cancelled lookup sent ls-refs %q and fetch %q", listings, fetches)
 	}
 }
 
