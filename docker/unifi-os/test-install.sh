@@ -701,6 +701,14 @@ log_config "${from_name}" "before package upgrade"
 docker exec -e UDM_IPTV_SHA256="${deb_sha}" "${from_name}" udm-iptv upgrade --package /tmp/udm-iptv.deb
 log_config "${from_name}" "after package upgrade"
 assert_version "${from_name}" "${current_version}"
+dropped_status=0
+docker exec "${from_name}" grep -Fvxf \
+	/data/udm-iptv/debconf.preseed /data/udm-iptv/debconf.preseed.installed || dropped_status=$?
+if ((dropped_status != 1)); then
+	report_error "package upgrade did not keep every saved answer in ${from_name} (grep exit ${dropped_status})"
+	exit 1
+fi
+docker exec "${from_name}" cp /data/udm-iptv/debconf.preseed /data/udm-iptv/debconf.preseed.installed
 assert_diagnostics "${from_name}"
 assert_diagnostic_capture "${from_name}"
 

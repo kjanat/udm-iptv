@@ -180,7 +180,7 @@ The installer reads the following environment variables:
 
 | Variable                 | Description                                                                            |
 | ------------------------ | -------------------------------------------------------------------------------------- |
-| UDM_IPTV_VERSION         | Release to install (default `4.3.2`)                                                   |
+| UDM_IPTV_VERSION         | Release to install (default `4.4.0`)                                                   |
 | UDM_IPTV_REPOSITORY      | Repository to install from (default `kjanat/udm-iptv`)                                 |
 | UDM_IPTV_PACKAGE         | Package to install, as a URL or a path on the device                                   |
 | UDM_IPTV_SHA256          | Trusted package SHA-256; required for explicit packages, optional additional release pin |
@@ -292,7 +292,7 @@ udm-iptv upgrade
 By default this resolves and installs the latest published release. The command also accepts an explicit release, package, pull request or workflow run:
 
 ```sh
-udm-iptv upgrade --version 4.3.2
+udm-iptv upgrade --version 4.4.0
 udm-iptv upgrade --prerelease
 udm-iptv upgrade --package /path/to/udm-iptv.deb --sha256 TRUSTED_64_DIGIT_SHA256
 udm-iptv upgrade --pr kjanat/udm-iptv#123 --token-file /tmp/.ghtok
