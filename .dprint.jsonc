@@ -29,7 +29,7 @@
 	"yaml": { "printWidth": 160 },
 	"plugins": [
 		"https://plugins.dprint.dev/kjanat/shfmt-1.1.1.wasm",
-		"npm:@dprint/json@0.23.0",
+		"npm:@dprint/json@0.28.3",
 		"npm:@dprint/markdown@0.24.0",
 		"npm:@dprint/ruff@0.8.7",
 		"npm:dprint-plugin-yaml@0.6.0",
