@@ -188,6 +188,8 @@ cat >"${test_dir}/bin/jq" <<'EOF'
 #!/bin/sh
 if [ "${UDM_IPTV_TEST_FAIL_RENDER:-false}" = true ] && [ "${1:-}" = -r ]; then
 	printf 'partial rendered diagnostics\n'
+	# Leave partial output visible before reporting the failure.
+	sleep 0.5
 	exit 1
 fi
 if [ "${UDM_IPTV_TEST_STALL_RENDER:-false}" = true ] && [ "${1:-}" = -r ]; then
@@ -419,7 +421,9 @@ for _ in {1..200}; do
 		render_failure_json=${candidate}
 		break
 	done
-	if [[ -n ${render_failure_json} && -s ${render_failure_text} ]] \
+	if [[ -n ${render_failure_json} ]] \
+		&& grep -Fqx "Text rendering failed. Structured diagnostics remain at: ${render_failure_json}" \
+			"${render_failure_text}" \
 		&& jq -e -s 'last | .kind == "capture" and .name == "completed"' \
 			"${render_failure_json}" >/dev/null 2>&1; then
 		render_failure_completed=true
@@ -431,8 +435,6 @@ if [[ ${render_failure_completed} == false ]]; then
 	echo 'diagnostics did not retain structured output after text rendering failed' >&2
 	exit 1
 fi
-grep -Fq "Text rendering failed. Structured diagnostics remain at: ${render_failure_json}" \
-	"${render_failure_text}"
 
 short_capture_output=$(UDM_IPTV_TEST_STARTUP_DELAY=3 \
 	${diagnostics} --capture 1s --format text --verbosity summary)
